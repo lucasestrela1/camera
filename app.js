@@ -4,6 +4,7 @@ import { loadExtras, sceneTags, addFace, resetTags } from './scene.js';
 import { crop, loadPortrait, portrait, record, gestures } from './media.js';
 import { shift, salient } from './tracker.js';
 import { label } from './label.js';
+import { fov, toWorld, project } from './anchor.js';
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite';
 const $ = id => document.getElementById(id);
@@ -14,7 +15,7 @@ tiny.width = tiny.height = 64;
 let stream, track, facing = 'environment', detector, on = false, timer, result, sub, roll = null, mark = null, torch = false;
 let z = 1, dz = 1, ultra = null, onUltra = false, mode = 'foto', rec = null, recAt = 0, slow = 0, far = 0, asked = false, hintT, zoomT;
 const pv = $('p'), rc = document.createElement('canvas');
-let style = 'ball', readyAt = 0, ratio = 4 / 3, say = 'Procurando sua foto…', tag = '', grid = true, zoomed = false, aim = null, aimed = false, last = null, pass = 0, before = null, flowAt = 0;
+let ori = null, spot = null, style = 'ball', readyAt = 0, ratio = 3 / 4, say = 'Procurando sua foto…', tag = '', grid = true, zoomed = false, aim = null, aimed = false, last = null, pass = 0, before = null, flowAt = 0;
 const near = document.createElement('canvas'), fc = document.createElement('canvas');
 let lock = null, lost = 0, smooth = null, ideal = false, since = 0, auto = false, armed = true, said = 0, count = 0, prevBox = null, miss = 0, types = [], note = '';
 
@@ -53,7 +54,7 @@ async function setZoom(n) {
   const act = marks.filter(b => +b.dataset.z <= z + .01).at(-1) || marks[0];
   for (const b of marks) {
     const n = b === act ? z : +b.dataset.z;
-    b.textContent = String(Math.round(n * 10) / 10).replace('.', ',').replace(/^0/, '') + 'x';
+    b.textContent = String(Math.round(n * 10) / 10).replace('.', ',') + 'x';
     b.classList.toggle('on', b === act);
   }
 }
@@ -94,6 +95,7 @@ function tick() {
   if (!on) return;
   const t0 = performance.now();
   if (!document.hidden && v.videoWidth) try {
+    const oriAt = ori && { ...ori };
     frame(640);
     const t1 = performance.now();
     const dets = detector.detect(work).detections.map(d => ({
@@ -137,14 +139,15 @@ function tick() {
         result = compose(sub, { ...info, type, roll }, result);
       }
     }
-    // Ponto para onde apontar: o centro deslocado pelo quanto falta corrigir.
-    if (result.from) {
-      const n = { x: .5 + result.from.x - result.to.x, y: .5 + result.from.y - result.to.y };
-      if (!aim || Math.hypot(n.x - aim.x, n.y - aim.y) > .25) aim = n;
-      else { aim.x += (n.x - aim.x) * .4; aim.y += (n.y - aim.y) * .4; }
-    } else aim = null;
-    if (aim && aimed) result.tips = result.tips.filter(t => !/^(Mova|Incline para (cima|baixo)$)/.test(t));
-    if (!result.from || !['Retrato', 'Grupo', 'Animal', 'Objeto', 'Vários elementos', 'Destaque'].includes(type)) sub = null;
+    // Escolhe o ponto UMA vez (depois dos 3 s) e não troca mais.
+    if (!aim && result.from && performance.now() >= readyAt) {
+      aim = { x: clamp(.5 + result.from.x - result.to.x, .12, .88), y: clamp(.5 + result.from.y - result.to.y, .18, .7) };
+      spot = ori && facing !== 'user' && innerHeight > innerWidth ? toWorld(aim, oriAt, fov(o.clientWidth / o.clientHeight, z)) : null;
+    }
+    if (aim) {
+      result.tips = result.tips.filter(t => !/^(Mova|Incline para (cima|baixo)$)/.test(t));
+      if (!aimed) result.ideal = false;
+    }
     zoomAdvice(sub);
     // Estável = o assunto quase não se mexeu desde a última análise.
     const moved = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) + Math.abs((p.w ?? 0) - (q.w ?? 0));
@@ -155,7 +158,7 @@ function tick() {
     // Suaviza a nota e usa margens diferentes para entrar e sair do "ideal".
     smooth = smooth == null ? result.score : smooth * .6 + result.score * .4;
     const was = ideal;
-    ideal = !result.tips.length && smooth >= (ideal ? 80 : 86);
+    ideal = !result.tips.length && (aim ? aimed : smooth >= (ideal ? 80 : 86));
     result.ideal = ideal;
     const now = performance.now();
     $('score').textContent = Math.round(smooth) + '/100';
@@ -193,6 +196,7 @@ function draw() {
     g.textAlign = 'center'; g.fillText(flat ? 'nivelado' : `${Math.round(Math.abs(roll))}°`, W/2, H/2 + 28);
   }
   if (!on || !result) return;
+  if (aim && spot && ori) Object.assign(aim, project(spot, ori, fov(W / H, z)));
   const line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
   const wait = readyAt - performance.now();
   if (wait > 0) {
@@ -262,6 +266,10 @@ $('go').onclick = async () => {
         roll = Math.abs(a.z) > 8 ? null : roll == null || Math.abs(now - roll) > 30 ? now : roll * .85 + now * .15;
       });
   } catch {}
+  try {
+    if ((await DeviceOrientationEvent.requestPermission?.() ?? 'granted') === 'granted')
+      addEventListener('deviceorientation', e => { if (e.beta != null && e.alpha != null) ori = { alpha: e.alpha, beta: e.beta, gamma: e.gamma }; });
+  } catch {}
   try { await camera(); $('start').hidden = true; } catch (e) { fail(e); }
 };
 // 'ball' = botão IA (bolinha); 'box' = botão Analisar cena (cruz e quadro).
@@ -297,7 +305,7 @@ function layout() {
 }
 $('ratio').onclick = () => {
   if (rec) return;
-  const list = [['4:3', 4/3], ['16:9', 16/9], ['3:4', 3/4]];
+  const list = [['4:3', 3/4], ['16:9', 9/16], ['3:4', 4/3]];
   const [name, r] = list[(list.findIndex(x => x[0] === $('ratio').textContent) + 1) % 3];
   $('ratio').textContent = name; ratio = r; stopCount(); aim = result = prevBox = null; layout();
 };
@@ -344,14 +352,15 @@ function live(t) {
   requestAnimationFrame(live);
   if (!v.videoWidth || document.hidden) return;
   // A bolinha acompanha a cena entre uma análise e outra.
-  if (on && aim && t - flowAt > 66) {
+  if (on && aim && !spot && t - flowAt > 66) {
     crop(v, o, fc, 64, dz, facing === 'user');
     const now = fc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fc.width, fc.height);
     if (before && before.width === now.width && t - flowAt < 250) {
       const m = shift(before.data, now.data, now.width, now.height);
       aim.x += m.x; aim.y += m.y;
-    }
-    before = now; flowAt = t;
+      if (m.x || m.y || t - (before.at || 0) > 600) { before = now; before.at = t; }
+    } else { before = now; before.at = t; }
+    flowAt = t;
   }
   if (rec) {
     crop(v, o, rc, 1280, dz, facing === 'user');
@@ -386,7 +395,7 @@ gestures(o, {
     if (!on) return;
     if (count) { stopCount(); armed = false; return; }
     lock = lock ? null : { x: e.offsetX / o.clientWidth, y: e.offsetY / o.clientHeight };
-    lost = 0; result = mark = smooth = null; ideal = false;
+    lost = 0; result = mark = smooth = aim = null; ideal = aimed = false; // toque = escolher outro ponto
   }
 });
 for (const b of document.querySelectorAll('[data-z]')) b.onclick = () => { if (!track) return; prevBox = null; stopCount(); setZoom(+b.dataset.z); };

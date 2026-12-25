@@ -8,14 +8,14 @@
 body{background:#000;color:#fff;font:15px -apple-system,system-ui,sans-serif;position:fixed;inset:0;overflow:hidden;touch-action:none;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 button{font:inherit;color:#fff;background:none;border:0;min-width:44px;height:44px;white-space:nowrap}
 #top{display:flex;justify-content:space-between;align-items:center;padding:0 12px;font-size:14px}#top button{font-size:14px}#gridb{color:var(--g);font-size:24px!important}
-#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}#view{position:relative;overflow:hidden}
+#stage{flex:1;min-height:0;display:flex;align-items:flex-start;justify-content:center}#view{position:relative;overflow:hidden}
 #scan{height:30px;font-size:13px;background:#1c1c1e;border-radius:99px;padding:0 14px}#scan.on{background:var(--g);color:#000}
 video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.front video{transform:scaleX(-1)}
 #count{position:absolute;top:38%;width:100%;text-align:center;font-size:96px;font-weight:200;pointer-events:none;text-shadow:0 2px 12px #000}
 #hint{position:absolute;top:10px;left:12px;right:12px;background:var(--g);color:#000;border-radius:14px;padding:8px;text-align:center;pointer-events:none}
 #zlabel{position:absolute;bottom:8px;right:10px;font-size:12px;background:#0008;border-radius:9px;padding:2px 8px}
-#bot{display:flex;flex-direction:column;gap:8px;padding:8px 0;align-items:center;min-height:0}
-#msg{color:var(--g);text-align:center;padding:0 12px}
+#bot{position:absolute;left:0;right:0;bottom:env(safe-area-inset-bottom);pointer-events:none;text-shadow:0 1px 4px #000;display:flex;flex-direction:column;gap:8px;padding:8px 0;align-items:center;min-height:0}
+#bot button,#msg{pointer-events:auto}#msg{color:var(--g);text-align:center;padding:0 12px}
 #zooms{display:flex;gap:12px}#zooms button{width:40px;height:40px;min-width:40px;border-radius:50%;background:#1c1c1e;font-size:13px}#zooms button.on{color:var(--g);background:#2a2408}
 #modes button{height:28px;font-size:13px;text-transform:uppercase}
 .row{display:flex;width:100%;justify-content:space-around;align-items:center}
