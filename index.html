@@ -1,0 +1,31 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Smart Camera"><meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="icon-180.png"><title>Smart Camera AI</title>
+<style>
+:root{--g:#ffcc4d;--ok:#5ee6a8}*{box-sizing:border-box;margin:0;-webkit-user-select:none;user-select:none}
+body{background:#000;color:#fff;font:15px -apple-system,system-ui,sans-serif;position:fixed;inset:0;overflow:hidden;touch-action:none}
+video,canvas#o{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.front video{transform:scaleX(-1)}
+button{font:inherit;color:#fff;background:#0008;border:0;border-radius:99px;min-width:48px;height:48px;padding:0 16px}
+#top{position:absolute;top:env(safe-area-inset-top);left:12px;right:12px;padding-top:8px}
+#panel{background:#000a;border-radius:18px;padding:12px 14px}#panel b{font-size:22px}
+#bar{height:4px;background:#fff3;border-radius:4px;margin:8px 0}#fill{height:100%;width:0;background:var(--g);border-radius:4px;transition:.3s}
+#bot{position:absolute;left:0;right:0;bottom:0;padding:12px 16px calc(14px + env(safe-area-inset-bottom));display:grid;gap:12px;justify-items:center;background:linear-gradient(#0000,#000c)}
+.row{display:flex;width:100%;justify-content:space-between;align-items:center}
+#shot{width:74px;height:74px;border:5px solid #fff;background:#fff4;padding:0}#ai.on{background:var(--g);color:#000;font-weight:600}
+#zoom{width:70%;accent-color:var(--g)}[hidden]{display:none!important}
+#start,#gal{position:absolute;inset:0;background:#000;display:grid;place-content:center;gap:16px;padding:24px;text-align:center;z-index:2}
+#gal{place-content:start center;overflow:auto;padding-top:calc(16px + env(safe-area-inset-top));touch-action:pan-y}
+#thumbs{display:grid;grid-template-columns:repeat(3,28vw);gap:6px}#thumbs img{width:100%;aspect-ratio:3/4;object-fit:cover}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><canvas id="o"></canvas>
+<div id="count" hidden style="position:absolute;top:40%;width:100%;text-align:center;font-size:96px;font-weight:700;pointer-events:none;text-shadow:0 2px 12px #000"></div>
+<div id="top"><div id="panel" hidden><b id="score">–</b> /100<div id="bar"><div id="fill"></div></div><div id="msg"></div></div></div>
+<div id="bot"><input id="zoom" type="range" aria-label="Zoom" hidden>
+<div class="row"><span style="width:118px"></span><button id="ai">IA COMPOSIÇÃO</button><button id="auto" style="width:118px;padding:0;font-size:13px">Auto: desligado</button></div>
+<div class="row"><button id="open">Fotos</button><button id="shot" aria-label="Fotografar"></button><button id="flip">Virar</button></div>
+<button id="torch" hidden>Lanterna</button></div>
+<div id="gal" hidden><p>Toque numa foto para salvar ou compartilhar. Elas somem ao fechar o app.</p><div id="thumbs"></div><button id="close">Voltar à câmera</button></div>
+<div id="start"><h1>Smart Camera AI</h1><p id="err">A análise é feita no seu iPhone. Suas fotos não são enviadas.</p><button id="go">Abrir câmera</button></div>
+<script type="module" src="app.js"></script></body></html>
