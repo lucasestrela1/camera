@@ -1,7 +1,7 @@
-const C = 'smartcam-v4';
-const APP = ['./', 'index.html', 'app.js', 'compose.js', 'scene.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const C = 'smartcam-v5';
+const APP = ['./', 'index.html', 'app.js', 'compose.js', 'scene.js', 'media.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(APP)).then(() => self.skipWaiting())));
-self.addEventListener('activate', e => e.waitUntil(Promise.all(['smartcam-v1', 'smartcam-v2', 'smartcam-v3'].map(k => caches.delete(k))).then(() => self.clients.claim())));
+self.addEventListener('activate', e => e.waitUntil(Promise.all(['smartcam-v1', 'smartcam-v2', 'smartcam-v3', 'smartcam-v4'].map(k => caches.delete(k))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const own = new URL(e.request.url).origin === location.origin;

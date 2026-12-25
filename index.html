@@ -7,7 +7,7 @@
 :root{--g:#ffcc4d;--ok:#5ee6a8}*{box-sizing:border-box;margin:0;-webkit-user-select:none;user-select:none}
 body{background:#000;color:#fff;font:15px -apple-system,system-ui,sans-serif;position:fixed;inset:0;overflow:hidden;touch-action:none}
 video,canvas#o{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.front video{transform:scaleX(-1)}
-button{font:inherit;color:#fff;background:#0008;border:0;border-radius:99px;min-width:48px;height:48px;padding:0 16px}
+button{font:inherit;color:#fff;background:#0008;border:0;border-radius:99px;min-width:48px;height:48px;white-space:nowrap;padding:0 16px}
 #top{position:absolute;top:env(safe-area-inset-top);left:12px;right:12px;padding-top:8px}
 #panel{background:#000a;border-radius:18px;padding:12px 14px}#panel b{font-size:22px}
 #bar{height:4px;background:#fff3;border-radius:4px;margin:8px 0}#fill{height:100%;width:0;background:var(--g);border-radius:4px;transition:.3s}
@@ -19,13 +19,15 @@ button{font:inherit;color:#fff;background:#0008;border:0;border-radius:99px;min-
 #gal{place-content:start center;overflow:auto;padding-top:calc(16px + env(safe-area-inset-top));touch-action:pan-y}
 #thumbs{display:grid;grid-template-columns:repeat(3,28vw);gap:6px}#thumbs img{width:100%;aspect-ratio:3/4;object-fit:cover}
 </style></head><body>
-<video id="v" playsinline muted autoplay></video><canvas id="o"></canvas>
+<video id="v" playsinline muted autoplay></video><canvas id="p" hidden style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></canvas><canvas id="o"></canvas>
 <div id="count" hidden style="position:absolute;top:40%;width:100%;text-align:center;font-size:96px;font-weight:700;pointer-events:none;text-shadow:0 2px 12px #000"></div>
 <div id="top"><div id="panel" hidden><b id="score">–</b> /100<div id="bar"><div id="fill"></div></div><div id="msg"></div></div></div>
-<div id="bot"><input id="zoom" type="range" aria-label="Zoom" hidden>
-<div class="row"><span style="width:118px"></span><button id="ai">IA COMPOSIÇÃO</button><button id="auto" style="width:118px;padding:0;font-size:13px">Auto: desligado</button></div>
-<div class="row"><button id="open">Fotos</button><button id="shot" aria-label="Fotografar"></button><button id="flip">Virar</button></div>
+<div id="bot"><div id="hint" hidden style="background:#ffcc4d;color:#000;border-radius:14px;padding:8px 14px;text-align:center"></div>
+<button id="zlabel">1,0x</button>
+<div class="row"><span style="width:96px"></span><button id="ai">IA COMPOSIÇÃO</button><button id="auto" style="width:96px;padding:0;font-size:12px">Auto: desligado</button></div>
+<div><button data-mode="foto" style="color:var(--g)">Foto</button> <button data-mode="retrato">Retrato</button> <button data-mode="video">Vídeo</button></div>
+<div class="row"><button id="open">Galeria</button><button id="shot" aria-label="Fotografar"></button><button id="flip">Virar</button></div>
 <button id="torch" hidden>Lanterna</button></div>
 <div id="gal" hidden><p>Toque numa foto para salvar ou compartilhar. Elas somem ao fechar o app.</p><div id="thumbs"></div><button id="close">Voltar à câmera</button></div>
-<div id="start"><h1>Smart Camera AI</h1><p id="err">A análise é feita no seu iPhone. Suas fotos não são enviadas.</p><button id="go">Abrir câmera</button></div>
+<div id="start"><h1>Smart Camera AI</h1><p id="err">A análise é feita no seu iPhone. Suas fotos e vídeos não são enviados.</p><button id="go">Abrir câmera</button></div>
 <script type="module" src="app.js"></script></body></html>

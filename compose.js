@@ -71,7 +71,7 @@ export function compose(sub, scene, prev) {
     dir(from.x - to.x, tight ? 0 : from.y - to.y);
     if (tight) tips.push('Incline para cima: falta espaço acima da cabeça');
     const cut = [sub.x < .01, sub.x + sub.w > .99, !person && sub.y < .01, !person && sub.y + sub.h > .99].filter(Boolean).length;
-    if (area < .07) { frame = clamp(area / .07); tips.push('Aproxime-se do assunto'); }
+    if (area < .04) { frame = clamp(area / .07); tips.push('Use o zoom ou aproxime-se'); }
     else if (area > .75 || cut > 1) { frame = .4; tips.push('Afaste um pouco a câmera'); }
     else if (cut) { frame = .4; tips.push(sub.group ? 'Afaste: há gente ou itens cortados' : 'O assunto está cortado na borda'); }
     if (tight) frame = Math.min(frame, .4);

@@ -1,37 +1,65 @@
 import { pickSubject, group, compose, analyze, clamp, sceneType, unite, vote } from './compose.js';
 import { loadExtras, sceneTags, addFace, resetTags } from './scene.js';
 
+import { crop, loadPortrait, portrait, record, gestures } from './media.js';
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite';
 const $ = id => document.getElementById(id);
 const v = $('v'), o = $('o'), g = o.getContext('2d');
 const work = document.createElement('canvas'), wg = work.getContext('2d');
 const tiny = document.createElement('canvas'), tg = tiny.getContext('2d', { willReadFrequently: true });
 tiny.width = tiny.height = 64;
 let stream, track, facing = 'environment', detector, on = false, timer, result, sub, roll = null, mark = null, torch = false;
+let z = 1, dz = 1, ultra = null, onUltra = false, mode = 'foto', rec = null, recAt = 0, slow = 0, far = 0, asked = false, hintT, zoomT;
+const pv = $('p'), rc = document.createElement('canvas');
 let lock = null, lost = 0, smooth = null, ideal = false, since = 0, auto = false, armed = true, said = 0, count = 0, prevBox = null, miss = 0, types = [], note = '';
 
 async function camera() {
   stream?.getTracks().forEach(t => t.stop());
   stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-    video: { facingMode: facing, width: { ideal: 4032 }, height: { ideal: 3024 } } });
+    video: { ...(onUltra ? { deviceId: { exact: ultra } } : { facingMode: facing }), width: { ideal: 4032 }, height: { ideal: 3024 } } });
   v.srcObject = stream; await v.play();
   track = stream.getVideoTracks()[0]; torch = false; sub = mark = result = lock = smooth = prevBox = null; ideal = false; types = []; resetTags();
   document.body.classList.toggle('front', facing === 'user');
   const c = track.getCapabilities?.() || {};
-  $('zoom').hidden = !c.zoom; $('torch').hidden = !c.torch;
-  if (c.zoom) Object.assign($('zoom'), { min: c.zoom.min, max: Math.min(c.zoom.max, 8), step: .1, value: track.getSettings().zoom || 1 });
+  $('torch').hidden = !c.torch;
+  // Lente ultra-angular (0,5x), quando o Safari a lista.
+  ultra ??= (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'videoinput' && /ultra/i.test(d.label) && !/front/i.test(d.label))?.deviceId;
+  await setZoom(z);
   const auto = ['focusMode', 'exposureMode'].filter(k => c[k]?.includes('continuous')).map(k => ({ [k]: 'continuous' }));
   if (auto.length) track.applyConstraints({ advanced: auto }).catch(() => {});
 }
 
-// Desenha em `work` exatamente a parte do vídeo que aparece na tela.
-function frame(maxSide) {
-  const vw = v.videoWidth, vh = v.videoHeight, ar = o.clientWidth / o.clientHeight;
-  const cw = Math.min(vw, vh * ar), ch = Math.min(vh, vw / ar), k = Math.min(1, maxSide / Math.max(cw, ch));
-  work.width = Math.round(cw * k); work.height = Math.round(ch * k);
-  if (facing === 'user') { wg.translate(work.width, 0); wg.scale(-1, 1); }
-  wg.drawImage(v, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, work.width, work.height);
+function frame(maxSide) { crop(v, o, work, maxSide, dz, facing === 'user'); }
+
+async function setZoom(n) {
+  const c = track.getCapabilities?.() || {}, back = facing === 'environment';
+  const min = back && (ultra || c.zoom?.min < 1) ? .5 : 1;
+  z = clamp(n, min, back ? 6 : 3);
+  const wide = z < 1 && !(c.zoom?.min < 1);
+  if (wide !== onUltra && !rec) { onUltra = wide; return camera(); }
+  const rel = z / (onUltra ? .5 : 1);
+  let hw = 1;
+  if (c.zoom) { hw = clamp(rel, c.zoom.min, c.zoom.max); track.applyConstraints({ advanced: [{ zoom: hw }] }).catch(() => {}); }
+  dz = Math.max(1, rel / hw);
+  v.style.transform = `scale(${back ? dz : -dz}, ${dz})`;
+  $('zlabel').textContent = z.toFixed(1).replace('.', ',') + 'x';
+}
+
+function hint(text, ms) {
+  clearTimeout(hintT); $('hint').textContent = text; $('hint').hidden = !text;
+  if (ms) hintT = setTimeout(() => hint(''), ms);
+}
+
+// Só sugere zoom com assunto confiável, muito pequeno e visto em 3 análises seguidas.
+function zoomAdvice(s) {
+  const area = s && !s.group ? s.w * s.h : null;
+  if (area != null && area < .04 && s.score > .55 && z < (facing === 'user' ? 3 : 6)) {
+    if (++far > 2) { asked = true; hint(`Precisa de zoom: abra dois dedos até ~${Math.min(6, z * Math.sqrt(.09 / area)).toFixed(1).replace('.', ',')}x`); }
+  } else {
+    far = 0;
+    if (asked) { asked = false; hint(area >= .04 ? 'Zoom suficiente ✓' : '', 2000); }
+  }
 }
 
 async function loadAI() {
@@ -40,6 +68,9 @@ async function loadAI() {
   const make = delegate => ObjectDetector.createFromOptions(files,
     { baseOptions: { modelAssetPath: MODEL, delegate }, scoreThreshold: .4, maxResults: 8, runningMode: 'IMAGE' });
   detector = await make('GPU').catch(() => make('CPU'));
+  // Se o Lite2 ficar lento neste aparelho, cai para o Lite0.
+  loadAI.lite = () => ObjectDetector.createFromOptions(files, { baseOptions: { modelAssetPath: MODEL.replaceAll('lite2', 'lite0') },
+    scoreThreshold: .4, maxResults: 8, runningMode: 'IMAGE' }).then(d => detector = d).catch(() => {});
   loadExtras(MP).then(m => note = m.cena && m.rosto ? '' : `Sem o modelo de ${m.cena ? 'rosto' : 'cena'}. `)
     .catch(() => note = 'Sem os modelos de cena e rosto. ');
 }
@@ -50,11 +81,13 @@ function tick() {
   if (!on) return;
   const t0 = performance.now();
   if (!document.hidden && v.videoWidth) try {
-    frame(480);
+    frame(640);
+    const t1 = performance.now();
     const dets = detector.detect(work).detections.map(d => ({
       label: d.categories[0].categoryName, score: d.categories[0].score,
       x: d.boundingBox.originX / work.width, y: d.boundingBox.originY / work.height,
       w: d.boundingBox.width / work.width, h: d.boundingBox.height / work.height }));
+    if (performance.now() - t1 > 250 && ++slow === 4) loadAI.lite();
     if (lock) {
       // Entre as caixas sob o toque, fica a menor (a mais específica).
       const hit = dets.filter(d => lock.x > d.x && lock.x < d.x + d.w && lock.y > d.y && lock.y < d.y + d.h)
@@ -73,6 +106,7 @@ function tick() {
     else if (type === 'Vários elementos' && dets.length > 1) sub = unite(dets);
     result = compose(sub, { ...info, type, roll }, result);
     if (!result.from || !['Retrato', 'Grupo', 'Animal', 'Objeto', 'Vários elementos'].includes(type)) sub = null;
+    zoomAdvice(sub);
     // Estável = o assunto quase não se mexeu desde a última análise.
     const moved = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) + Math.abs((p.w ?? 0) - (q.w ?? 0));
     const cur = sub || result.from;
@@ -93,7 +127,7 @@ function tick() {
       $('msg').textContent = ideal ? 'ENQUADRAMENTO IDEAL — PODE FOTOGRAFAR!'
         : `${note}${result.type} · ${result.strategy}. ${result.tips.slice(0, 2).join('. ') || 'ajuste levemente até o ponto alinhar'}`;
     }
-    if (!ideal || !still || !auto || !$('gal').hidden) { stopCount(); if (!ideal) armed = true; }
+    if (mode === 'video' || !ideal || !still || !auto || !$('gal').hidden) { stopCount(); if (!ideal) armed = true; }
     else if (armed && !count) {
       let n = 3;
       $('count').textContent = n; $('count').hidden = false;
@@ -112,6 +146,13 @@ function draw() {
   if (o.width !== Math.round(W * r)) o.width = Math.round(W * r);
   if (o.height !== Math.round(H * r)) o.height = Math.round(H * r);
   g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
+  if (roll != null) {
+    const a = -roll * Math.PI / 180, dx = Math.cos(a) * 55, dy = Math.sin(a) * 55, flat = Math.abs(roll) < 1.5;
+    g.strokeStyle = g.fillStyle = flat ? '#5ee6a8' : '#fff'; g.lineWidth = flat ? 3 : 1.5;
+    g.beginPath(); g.moveTo(W/2 - dx, H/2 - dy); g.lineTo(W/2 + dx, H/2 + dy);
+    g.moveTo(W/2 - 80, H/2); g.lineTo(W/2 - 62, H/2); g.moveTo(W/2 + 62, H/2); g.lineTo(W/2 + 80, H/2); g.stroke();
+    g.textAlign = 'center'; g.fillText(flat ? 'nivelado' : `${Math.round(Math.abs(roll))}°`, W/2, H/2 + 28);
+  }
   if (!on || !result) return;
   const line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
   const color = result.ideal ? '#5ee6a8' : '#ffcc4d';
@@ -129,18 +170,17 @@ function draw() {
       for (const [px, py, sx, sy] of [[bx, by, 1, 1], [bx+bw, by, -1, 1], [bx, by+bh, 1, -1], [bx+bw, by+bh, -1, -1]]) {
         line(px, py, px + sx * c, py); line(px, py, px, py + sy * c); }
     } else line(0, y, W, y);
+    const d = Math.hypot(tx - x, ty - y);
+    mark.ok = result.ideal || d < (mark.ok ? 55 : 36);
+    if (mark.ok) return;
     g.beginPath(); g.arc(tx, ty, 30, 0, 7); g.stroke();
     g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
-    const d = Math.hypot(tx - x, ty - y), a = Math.atan2(ty - y, tx - x);
+    const a = Math.atan2(ty - y, tx - x);
     if (d > 40) {
       const ex = tx - Math.cos(a) * 32, ey = ty - Math.sin(a) * 32;
       line(x, y, ex, ey);
       for (const s of [-.5, .5]) line(ex, ey, ex - 12 * Math.cos(a + s), ey - 12 * Math.sin(a + s));
     }
-  }
-  if (roll != null && Math.abs(roll) > 2) {
-    const a = -roll * Math.PI / 180, dx = Math.cos(a) * 60, dy = Math.sin(a) * 60;
-    line(W/2 - dx, H/2 - dy, W/2 + dx, H/2 + dy);
   }
 }
 
@@ -153,8 +193,9 @@ $('go').onclick = async () => {
     if ((await DeviceMotionEvent.requestPermission?.() ?? 'granted') === 'granted' && /iPhone|iPad/.test(navigator.userAgent))
       addEventListener('devicemotion', e => {
         const a = e.accelerationIncludingGravity; if (a?.x == null) return;
-        const now = Math.atan2(a.x, -a.y) * 180 / Math.PI;
-        roll = Math.abs(a.z) > 8 || Math.abs(now) > 45 ? null : (roll ?? now) * .85 + now * .15;
+        let now = Math.atan2(a.x, -a.y) * 180 / Math.PI;
+        now -= 90 * Math.round(now / 90); // vale em pé e deitado
+        roll = Math.abs(a.z) > 8 ? null : roll == null || Math.abs(now - roll) > 30 ? now : roll * .85 + now * .15;
       });
   } catch {}
   try { await camera(); $('start').hidden = true; } catch (e) { fail(e); }
@@ -170,28 +211,83 @@ $('ai').onclick = async () => {
   }
   clearTimeout(timer); tick();
 };
-$('flip').onclick = () => { stopCount(); facing = facing === 'user' ? 'environment' : 'user'; camera().catch(fail); };
-$('zoom').oninput = e => track.applyConstraints({ advanced: [{ zoom: +e.target.value }] });
+$('flip').onclick = () => { if (rec) return; z = 1; onUltra = false; stopCount(); facing = facing === 'user' ? 'environment' : 'user'; camera().catch(fail); };
 $('torch').onclick = () => track.applyConstraints({ advanced: [{ torch: torch = !torch }] });
-$('shot').onclick = () => {
+function addMedia(blob, ext) {
+  const file = new File([blob], `smartcam-${Date.now()}.${ext}`, { type: blob.type });
+  const el = document.createElement(ext === 'jpg' ? 'img' : 'video');
+  el.src = URL.createObjectURL(blob);
+  if (ext !== 'jpg') Object.assign(el, { muted: true, playsInline: true, controls: false, preload: 'metadata' });
+  el.style.cssText = 'width:100%;aspect-ratio:3/4;object-fit:cover';
+  el.onclick = () => navigator.canShare?.({ files: [file] }) ? navigator.share({ files: [file] }).catch(() => {}) : window.open(el.src);
+  $('thumbs').prepend(el);
+  $('open').textContent = `Galeria (${$('thumbs').children.length})`;
+}
+
+$('shot').onclick = async () => {
   if (!v.videoWidth) return;
+  if (mode === 'video') {
+    if (rec) {
+      const r = rec; rec = null; $('shot').style.background = '#f33';
+      const blob = await r.stop();
+      addMedia(blob, blob.type.includes('mp4') ? 'mp4' : 'webm'); hint('Vídeo salvo na galeria', 2000);
+      $('zlabel').textContent = z.toFixed(1).replace('.', ',') + 'x';
+    } else try {
+      crop(v, o, rc, 1280, dz, facing === 'user');
+      rec = await record(rc); recAt = Date.now(); $('shot').style.background = '#fff';
+      if (rec.mudo) hint('Gravando sem áudio (microfone não liberado)', 3000);
+    } catch (e) { hint('Este Safari não conseguiu gravar: ' + e.message, 4000); }
+    return;
+  }
   frame(4096);
+  const out = document.createElement('canvas');
+  const blur = mode === 'retrato' && portrait(work, out);
   o.animate([{ background: '#fff' }, { background: '#fff0' }], 250);
-  work.toBlob(b => {
-    const img = new Image(), file = new File([b], `foto-${Date.now()}.jpg`, { type: 'image/jpeg' });
-    img.src = URL.createObjectURL(b);
-    img.onclick = () => navigator.canShare?.({ files: [file] }) ? navigator.share({ files: [file] }).catch(() => {}) : window.open(img.src);
-    $('thumbs').prepend(img);
-    $('open').textContent = `Fotos (${$('thumbs').children.length})`;
-  }, 'image/jpeg', .92);
+  (blur ? out : work).toBlob(b => addMedia(b, 'jpg'), 'image/jpeg', .92);
 };
+
+// Prévia do retrato e quadros do vídeo.
+let lastP = 0;
+function live(t) {
+  requestAnimationFrame(live);
+  if (!v.videoWidth || document.hidden) return;
+  if (rec) {
+    crop(v, o, rc, 1280, dz, facing === 'user');
+    const s = Math.floor((Date.now() - recAt) / 1000);
+    $('zlabel').textContent = `● ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}  ${z.toFixed(1)}x`;
+  }
+  if (mode === 'retrato' && t - lastP > 80) {
+    lastP = t; frame(720);
+    if (portrait(work, pv)) pv.hidden = false;
+  }
+}
+requestAnimationFrame(live);
+
+for (const b of document.querySelectorAll('[data-mode]')) b.onclick = async () => {
+  if (rec) return;
+  mode = b.dataset.mode; pv.hidden = true; stopCount();
+  document.querySelectorAll('[data-mode]').forEach(x => x.style.color = x === b ? 'var(--g)' : '#fff');
+  $('shot').style.background = mode === 'video' ? '#f33' : '#fff4';
+  $('auto').style.visibility = mode === 'video' ? 'hidden' : '';
+  if (mode === 'retrato') {
+    hint('Carregando modo retrato…');
+    try { await loadPortrait(MP); hint('Retrato: funciona melhor com pessoas', 2500); }
+    catch { hint('Modo retrato não carregou. Verifique a internet.', 3000); }
+  }
+};
+
 $('auto').onclick = () => { auto = !auto; stopCount(); armed = true; $('auto').textContent = auto ? 'Auto: ligado' : 'Auto: desligado'; };
-o.onpointerdown = e => {
-  if (!on) return;
-  if (count) { stopCount(); armed = false; return; } // toque cancela a contagem
-  lock = lock ? null : { x: e.offsetX / o.clientWidth, y: e.offsetY / o.clientHeight };
-  lost = 0; result = mark = smooth = null; ideal = false;
-};
+
+gestures(o, {
+  pinch: k => { if (!track) return; clearTimeout(zoomT); setZoom(z * k); prevBox = null; stopCount(); },
+  tap: e => {
+    if (!on) return;
+    if (count) { stopCount(); armed = false; return; }
+    lock = lock ? null : { x: e.offsetX / o.clientWidth, y: e.offsetY / o.clientHeight };
+    lost = 0; result = mark = smooth = null; ideal = false;
+  }
+});
+$('zlabel').onclick = () => track && setZoom(1);
 $('open').onclick = () => $('gal').hidden = false;
 $('close').onclick = () => $('gal').hidden = true;
 document.addEventListener('visibilitychange', () => {
