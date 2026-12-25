@@ -53,7 +53,7 @@ async function loadAI() {
   const lib = await import(MP + '/vision_bundle.mjs');
   const files = await lib.FilesetResolver.forVisionTasks(MP + '/wasm');
   const make = (T, path, extra) => T.createFromOptions(files, { baseOptions: { modelAssetPath: M + path }, runningMode: 'IMAGE', ...extra });
-  const det = await make(lib.ObjectDetector, 'object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite', { scoreThreshold: .4, maxResults: 10 });
+  const det = await make(lib.ObjectDetector, 'object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite', { scoreThreshold: .3, maxResults: 15 });
   const cls = await make(lib.ImageClassifier, 'image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite', { maxResults: 3 }).catch(() => null);
   return { det, cls };
 }
