@@ -2,6 +2,7 @@ import { pickSubject, group, compose, analyze, clamp, sceneType, unite, vote } f
 import { loadExtras, sceneTags, addFace, resetTags } from './scene.js';
 
 import { crop, loadPortrait, portrait, record, gestures } from './media.js';
+import { shift, salient } from './tracker.js';
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite';
 const $ = id => document.getElementById(id);
@@ -12,6 +13,8 @@ tiny.width = tiny.height = 64;
 let stream, track, facing = 'environment', detector, on = false, timer, result, sub, roll = null, mark = null, torch = false;
 let z = 1, dz = 1, ultra = null, onUltra = false, mode = 'foto', rec = null, recAt = 0, slow = 0, far = 0, asked = false, hintT, zoomT;
 const pv = $('p'), rc = document.createElement('canvas');
+let aim = null, aimed = false, last = null, pass = 0, before = null, flowAt = 0;
+const near = document.createElement('canvas'), fc = document.createElement('canvas');
 let lock = null, lost = 0, smooth = null, ideal = false, since = 0, auto = false, armed = true, said = 0, count = 0, prevBox = null, miss = 0, types = [], note = '';
 
 async function camera() {
@@ -54,7 +57,7 @@ function hint(text, ms) {
 // Só sugere zoom com assunto confiável, muito pequeno e visto em 3 análises seguidas.
 function zoomAdvice(s) {
   const area = s && !s.group ? s.w * s.h : null;
-  if (area != null && area < .04 && s.score > .55 && z < (facing === 'user' ? 3 : 6)) {
+  if (s?.label !== 'destaque' && area != null && area < .04 && s.score > .55 && z < (facing === 'user' ? 3 : 6)) {
     if (++far > 2) { asked = true; hint(`Precisa de zoom: abra dois dedos até ~${Math.min(6, z * Math.sqrt(.09 / area)).toFixed(1).replace('.', ',')}x`); }
   } else {
     far = 0;
@@ -98,6 +101,18 @@ function tick() {
       const next = pickSubject(group(dets), sub);
       if (next) { sub = next; miss = 0; } else if (++miss > 2) sub = null; // tolera falhas curtas
     }
+    // Nada encontrado: procura de novo no centro ampliado (assuntos pequenos ou distantes).
+    if (!sub && !lock && ++pass % 3 === 0) {
+      crop(v, o, near, 640, dz * 2, facing === 'user');
+      sub = pickSubject(detector.detect(near).detections.map(d => ({
+        label: d.categories[0].categoryName, score: d.categories[0].score,
+        x: .25 + d.boundingBox.originX / near.width / 2, y: .25 + d.boundingBox.originY / near.height / 2,
+        w: d.boundingBox.width / near.width / 2, h: d.boundingBox.height / near.height / 2 })));
+    }
+    // Suaviza a caixa do mesmo assunto.
+    if (sub && last?.label === sub.label && Math.hypot(sub.x - last.x, sub.y - last.y) < .12)
+      for (const k of ['x', 'y', 'w', 'h']) sub[k] = sub[k] * .6 + last[k] * .4;
+    last = sub;
     sub = addFace(work, sub);
     tg.drawImage(work, 0, 0, 64, 64);
     const info = analyze(tg.getImageData(0, 0, 64, 64).data, sub);
@@ -105,7 +120,21 @@ function tick() {
     if (lock && sub) type = sub.label === 'person' ? 'Retrato' : sceneType(sub);
     else if (type === 'Vários elementos' && dets.length > 1) sub = unite(dets);
     result = compose(sub, { ...info, type, roll }, result);
-    if (!result.from || !['Retrato', 'Grupo', 'Animal', 'Objeto', 'Vários elementos'].includes(type)) sub = null;
+    if (!result.from) {
+      const p = salient(tg.getImageData(0, 0, 64, 64).data);
+      if (p) {
+        type = 'Destaque'; sub = { label: 'destaque', score: .6, x: p.x - .08, y: p.y - .08, w: .16, h: .16 };
+        result = compose(sub, { ...info, type, roll }, result);
+      }
+    }
+    // Ponto para onde apontar: o centro deslocado pelo quanto falta corrigir.
+    if (result.from) {
+      const n = { x: .5 + result.from.x - result.to.x, y: .5 + result.from.y - result.to.y };
+      if (!aim || Math.hypot(n.x - aim.x, n.y - aim.y) > .25) aim = n;
+      else { aim.x += (n.x - aim.x) * .4; aim.y += (n.y - aim.y) * .4; }
+    } else aim = null;
+    if (aim && aimed) result.tips = result.tips.filter(t => !/^(Mova|Incline para (cima|baixo)$)/.test(t));
+    if (!result.from || !['Retrato', 'Grupo', 'Animal', 'Objeto', 'Vários elementos', 'Destaque'].includes(type)) sub = null;
     zoomAdvice(sub);
     // Estável = o assunto quase não se mexeu desde a última análise.
     const moved = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) + Math.abs((p.w ?? 0) - (q.w ?? 0));
@@ -174,12 +203,16 @@ function draw() {
     mark.ok = result.ideal || d < (mark.ok ? 55 : 36);
     if (mark.ok) return;
     g.beginPath(); g.arc(tx, ty, 30, 0, 7); g.stroke();
-    g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
-    const a = Math.atan2(ty - y, tx - x);
-    if (d > 40) {
-      const ex = tx - Math.cos(a) * 32, ey = ty - Math.sin(a) * 32;
-      line(x, y, ex, ey);
-      for (const s of [-.5, .5]) line(ex, ey, ex - 12 * Math.cos(a + s), ey - 12 * Math.sin(a + s));
+  }
+  if (aim) {
+    const off = Math.max(Math.abs(aim.x - .5), Math.abs(aim.y - .5));
+    aimed = off < (aimed ? .08 : .05); // some ao alcançar, volta se desviar
+    g.lineWidth = 3; g.strokeStyle = aimed ? '#5ee6a8' : '#fff';
+    g.beginPath(); g.arc(W / 2, H / 2, 24, 0, 7); g.stroke();
+    if (!aimed) {
+      const x = clamp(aim.x, .08, .92) * W, y = clamp(aim.y, .15, .7) * H;
+      g.fillStyle = '#ffcc4d'; g.beginPath(); g.arc(x, y, 17, 0, 7); g.fill();
+      g.setLineDash([4, 6]); line(W / 2, H / 2, x, y); g.setLineDash([]);
     }
   }
 }
@@ -251,6 +284,16 @@ let lastP = 0;
 function live(t) {
   requestAnimationFrame(live);
   if (!v.videoWidth || document.hidden) return;
+  // A bolinha acompanha a cena entre uma análise e outra.
+  if (on && aim && t - flowAt > 66) {
+    crop(v, o, fc, 64, dz, facing === 'user');
+    const now = fc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fc.width, fc.height);
+    if (before && before.width === now.width && t - flowAt < 250) {
+      const m = shift(before.data, now.data, now.width, now.height);
+      aim.x += m.x; aim.y += m.y;
+    }
+    before = now; flowAt = t;
+  }
   if (rec) {
     crop(v, o, rc, 1280, dz, facing === 'user');
     const s = Math.floor((Date.now() - recAt) / 1000);
