@@ -1,4 +1,4 @@
-import { crop, loadPortrait, portrait, record, gestures } from './media.js';
+import { crop, record, gestures } from './media.js';
 import { fov, toWorld, project } from './anchor.js';
 import { loadScenery, segment } from './scenery.js';
 import { shift, patch, find } from './tracker.js';
@@ -8,13 +8,13 @@ const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const M = 'https://storage.googleapis.com/mediapipe-models/';
 const PLACES = { seashore:'praia', sandbar:'praia', lakeside:'lago', alp:'montanhas', promontory:'costa', volcano:'montanha', 'coral reef':'mar', valley:'vale', cliff:'penhasco', church:'igreja', palace:'palácio', castle:'castelo', 'suspension bridge':'ponte' };
 const $ = id => document.getElementById(id), clamp = (n, a, b) => Math.min(b, Math.max(a, n));
-const v = $('v'), o = $('o'), g = o.getContext('2d'), pv = $('p');
+const v = $('v'), o = $('o'), g = o.getContext('2d');
 const canvas = () => document.createElement('canvas');
-const work = canvas(), pw = canvas(), rc = canvas(), tiny = canvas(), fc = canvas();
+const work = canvas(), rc = canvas(), tiny = canvas(), fc = canvas();
 tiny.width = tiny.height = 64;
 let stream, track, facing = 'environment', z = 1, dz = 1, ultra, onUltra = false, torch = false;
 let subj = null, goal = null, subjZ = 1, switching = false, tip = null, ref = null, refZ = 1, refAt = 0, noMap = false, roll = null, mode = 'foto', rec = null, ratio = 3 / 4, ori = null, models;
-let ai = 'off', run = 0, start = 0, aim = null, spot = null, name = '', area = null, aligned = false, before = null, flowAt = 0, lastP = 0;
+let ai = 'off', run = 0, start = 0, aim = null, spot = null, name = '', area = null, aligned = false, before = null, flowAt = 0;
 
 async function camera() {
   try { await openCamera(); }
@@ -130,7 +130,6 @@ function draw(t) {
   const W = o.clientWidth, H = o.clientHeight, r = Math.min(devicePixelRatio, 2);
   if (!v.videoWidth || document.hidden) return;
   if (rec) crop(v, o, rc, 1280, dz, facing === 'user', true);
-  if (mode === 'retrato' && t - lastP > 80) { lastP = t; crop(v, o, pw, 720, dz, facing === 'user'); const found = portrait(pw, pv); pv.hidden = !found; if (found !== null && ai === 'off') $('msg').textContent = found ? '' : 'Retrato: aponte para uma pessoa'; }
   if (o.width !== Math.round(W * r) || o.height !== Math.round(H * r)) { o.width = Math.round(W * r); o.height = Math.round(H * r); }
   g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
   const line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
@@ -189,9 +188,7 @@ function draw(t) {
     x = bx; y = Math.min(by + bh/2 + 20, H - 62);
     const dx = aim.x - .5, dy = aim.y - .5;
     text = 'Mova o celular para ' + (Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'a direita' : 'a esquerda') : (dy > 0 ? 'baixo' : 'cima'));
-  } else if (area != null && area < .03 && z >= 1 && z < 1.5 && !rec) {
-    setZoom(z * 2); area = null; // assunto distante: aproxima uma vez
-  }
+  } else if (area != null && area < .03 && z < 1.5) text = 'Assunto distante: se quiser, use o zoom';
   g.font = '600 13px system-ui'; g.textAlign = 'center';
   const tw = g.measureText(name).width + 20;
   g.fillStyle = '#0008'; g.beginPath(); g.roundRect(x - tw/2, y - 13, tw, 26, 9); g.fill();
@@ -225,17 +222,15 @@ $('shot').onclick = async () => {
     return;
   }
   frame(4096);
-  const out = canvas(), blur = mode === 'retrato' && portrait(work, out);
   o.animate([{ background: '#fff' }, { background: '#fff0' }], 200);
-  (blur ? out : work).toBlob(b => add(b, 'jpg'), 'image/jpeg', .92);
+  work.toBlob(b => add(b, 'jpg'), 'image/jpeg', .92);
 };
 for (const b of document.querySelectorAll('[data-mode]')) b.onclick = async () => {
   if (rec) return;
-  mode = b.dataset.mode; pv.hidden = true; reset('off');
+  mode = b.dataset.mode; reset('off');
   document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b));
   $('shot').style.background = mode === 'video' ? '#ff3b30' : '#fff';
   $('ai').style.visibility = mode === 'video' ? 'hidden' : '';
-  if (mode === 'retrato') loadPortrait(MP).catch(() => $('msg').textContent = 'Retrato não carregou');
 };
 function layout() {
   const s = $('stage'), w = Math.min(s.clientWidth, s.clientHeight * ratio);
