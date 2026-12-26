@@ -1,5 +1,5 @@
-const C = 'smartcam-v14';
-const APP = ['./', 'index.html', 'app.js', 'media.js', 'tracker.js', 'brain.js', 'scenery.js', 'anchor.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const C = 'smartcam-v15';
+const APP = ['./', 'index.html', 'app.js', 'media.js', 'tracker.js', 'brain.js', 'composer.js', 'scenery.js', 'anchor.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(APP.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(keys => Promise.all(keys.filter(k => k.startsWith('smartcam-') && k !== C).map(k => caches.delete(k))))

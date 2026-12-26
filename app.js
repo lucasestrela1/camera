@@ -3,10 +3,13 @@ import { fov, toWorld, project } from './anchor.js';
 import { loadScenery, segment } from './scenery.js';
 import { shift, patch, find } from './tracker.js';
 import { decide } from './brain.js';
+import { improve } from './composer.js';
+// Nomes mais específicos, quando o classificador tem confiança no recorte do veículo.
+const KINDS = { 'sports car':'carro esportivo', racer:'carro de corrida', convertible:'conversível', jeep:'jipe', pickup:'picape', limousine:'limusine', 'beach wagon':'perua', minivan:'minivan', 'Model T':'carro antigo', cab:'táxi', 'mountain bike':'mountain bike', 'moped':'scooter', speedboat:'lancha', yawl:'veleiro', catamaran:'catamarã', liner:'navio', gondola:'gôndola', airliner:'avião comercial', warplane:'caça', 'fire engine':'caminhão de bombeiros', 'school bus':'ônibus escolar' };
 
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const M = 'https://storage.googleapis.com/mediapipe-models/';
-const PLACES = { seashore:'praia', sandbar:'praia', lakeside:'lago', alp:'montanhas', promontory:'costa', volcano:'montanha', 'coral reef':'mar', valley:'vale', cliff:'penhasco', church:'igreja', palace:'palácio', castle:'castelo', 'suspension bridge':'ponte' };
+const PLACES = { seashore:'praia', sandbar:'praia', lakeside:'lago', alp:'montanhas', promontory:'costa', beacon:'farol', lighthouse:'farol', viaduct:'viaduto', 'steel arch bridge':'ponte', dam:'represa', fountain:'fonte', geyser:'gêiser', barn:'fazenda', monastery:'mosteiro', mosque:'mesquita', stupa:'templo', 'triumphal arch':'arco', obelisk:'monumento', greenhouse:'estufa', boathouse:'casa de barcos', volcano:'montanha', 'coral reef':'mar', valley:'vale', cliff:'penhasco', church:'igreja', palace:'palácio', castle:'castelo', 'suspension bridge':'ponte' };
 const $ = id => document.getElementById(id), clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const v = $('v'), o = $('o'), g = o.getContext('2d');
 const canvas = () => document.createElement('canvas');
@@ -72,7 +75,8 @@ async function loadAI() {
   const files = await lib.FilesetResolver.forVisionTasks(MP + '/wasm');
   const make = (T, path, extra) => T.createFromOptions(files, { baseOptions: { modelAssetPath: M + path }, runningMode: 'IMAGE', ...extra });
   const det = await make(lib.ObjectDetector, 'object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite', { scoreThreshold: .3, maxResults: 15 });
-  const cls = await make(lib.ImageClassifier, 'image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite', { maxResults: 5 }).catch(() => null);
+  const classifier = n => make(lib.ImageClassifier, `image_classifier/efficientnet_lite${n}/float32/1/efficientnet_lite${n}.tflite`, { maxResults: 5 });
+  const cls = await classifier(2).catch(() => classifier(0)).catch(() => null); // Lite2 erra menos; Lite0 é a reserva
   await Promise.race([new Promise(ok => setTimeout(ok, 8000)), loadScenery().then(() => noMap = false).catch(() => noMap = true)]); // não trava se demorar ou falhar
   return { det, cls };
 }
@@ -80,6 +84,18 @@ async function loadAI() {
 function reset(state) { run++; ai = state; aim = subj = spot = area = null; name = ''; aligned = false; $('ai').classList.toggle('on', state !== 'off'); $('msg').textContent = ''; }
 
 // Olha a cena por 3 s, decide uma vez e para de analisar (leve e sem pular).
+function tiles() {
+  const c = canvas(), out = [], w = work.width, h = work.height;
+  c.width = Math.round(w * .6); c.height = Math.round(h * .6);
+  for (const [ox, oy] of [[0, 0], [.4, 0], [0, .4], [.4, .4]]) {
+    c.getContext('2d').drawImage(work, ox * w, oy * h, c.width, c.height, 0, 0, c.width, c.height);
+    for (const d of models.det.detect(c).detections) if (d.categories[0].score > .5) out.push({
+      label: d.categories[0].categoryName, score: d.categories[0].score,
+      x: ox + d.boundingBox.originX / w, y: oy + d.boundingBox.originY / h, w: d.boundingBox.width / w, h: d.boundingBox.height / h });
+  }
+  return out;
+}
+
 async function analyze() {
   try { await look(); }
   catch { reset('off'); $('msg').textContent = 'A análise falhou. Toque na IA de novo'; }
@@ -112,7 +128,17 @@ async function look() {
   const pixels = t.getImageData(0, 0, 64, 64).data;
   const map = await segment(work).catch(() => null);
   if (id !== run) return;
-  const d = decide(frames, pixels, best && best[1] / count > .25 ? best[0] : null, map);
+  // Nada encontrado: procura em quatro recortes ampliados (assuntos pequenos ou distantes).
+  const seen = frames.some(f => f.length) ? frames : [tiles()];
+  const place = best && best[1] / count > .25 ? best[0] : null;
+  let d = improve(decide(seen, pixels, place, map), map);
+  if (d?.kind === 'veículo' && d.box && models.cls) {
+    const b = d.box, c = canvas(); c.width = c.height = 260;
+    c.getContext('2d').drawImage(work, b.x * work.width, b.y * work.height, b.w * work.width, b.h * work.height, 0, 0, 260, 260);
+    const k = models.cls.classify(c).classifications[0].categories.find(k => k.score > .35 && KINDS[k.categoryName]);
+    if (k) d.name = KINDS[k.categoryName];
+  }
+  if (d && pixels.reduce((n, v, i) => i % 4 === 1 ? n + v : n, 0) / 4096 < 55) d.tip ||= 'Pouca luz: apoie bem o celular';
   if (!d) { ai = 'ask'; $('msg').textContent = noMap ? 'Mapa de cenário indisponível. Toque no ponto' : 'Toque no que você quer fotografar'; return; }
   lockOn(d, o1);
 }
@@ -180,7 +206,7 @@ function draw(t) {
   const color = aligned ? '#32d74b' : '#ffd60a';
   g.strokeStyle = color; g.lineWidth = 2;
   line(cx - 12, cy, cx + 12, cy); line(cx, cy - 12, cx, cy + 12);
-  let x = cx, y = cy + 70, text = tip || 'Pronto, pode fotografar';
+  let x = cx, y = cy + 70, text = roll != null && Math.abs(roll) > 3 ? 'Agora nivele o celular' : tip || 'Pronto, pode fotografar';
   if (!aligned) {
     const bx = clamp(aim.x, .15, .85) * W, by = clamp(aim.y, .14, .82) * H, bw = W * .26, bh = bw * 1.3;
     g.lineWidth = 3; g.beginPath(); g.roundRect(bx - bw/2, by - bh/2, bw, bh, 12); g.stroke();

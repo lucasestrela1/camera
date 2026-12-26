@@ -193,12 +193,13 @@ export function decide(frames, px, place, map) {
   const kind = VEHICLE.test(s.label) ? 'veículo' : person ? 'pessoa' : 'animal';
   // Carro e outros veículos: um pouco abaixo do meio; de lado (caixa larga) ficam centralizados.
   if (kind === 'veículo') {
+    var box = { x: s.x, y: s.y, w: s.w, h: s.h };
     const left = s.x < .02, right = s.x + s.w > .98, big = s.w > .85 || (left && right);
     // Cortado de um lado só: traz o veículo inteiro para dentro. Grande demais: pede para afastar.
     if (!big && (left || right)) from.x += left ? -.1 : .1;
-    return { name: s.score < .55 ? kind : NAMES[s.label], area, from, tip: big ? 'Afaste um pouco para não cortar' : null,
+    return { name: s.score < .55 ? kind : NAMES[s.label], area, from, kind, box: big ? null : box, tip: big ? 'Afaste um pouco para não cortar' : null,
       to: { x: center || left || right || s.w > s.h * 1.2 ? .5 : third(from.x), y: .58 } };
   }
-  return { name: s.label === 'group' ? 'grupo' : s.score < .55 ? kind : NAMES[s.label], area, from,
+  return { name: s.label === 'group' ? 'grupo' : s.score < .55 ? kind : NAMES[s.label], area, from, kind, box: { x: s.x, y: s.y, w: s.w, h: s.h },
     to: { x: center ? .5 : third(from.x), y: person ? .34 : area > .12 ? .5 : third(from.y) } };
 }
