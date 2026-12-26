@@ -1,18 +1,19 @@
 import { crop, loadPortrait, portrait, record, gestures } from './media.js';
 import { fov, toWorld, project } from './anchor.js';
-import { shift } from './tracker.js';
+import { loadScenery, segment } from './scenery.js';
+import { shift, patch, find } from './tracker.js';
 import { decide } from './brain.js';
 
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const M = 'https://storage.googleapis.com/mediapipe-models/';
-const PLACES = { seashore:'praia', sandbar:'praia', lakeside:'lago', alp:'montanhas', valley:'vale', cliff:'penhasco', church:'igreja', palace:'palácio', castle:'castelo', 'suspension bridge':'ponte' };
+const PLACES = { seashore:'praia', sandbar:'praia', lakeside:'lago', alp:'montanhas', promontory:'costa', volcano:'montanha', 'coral reef':'mar', valley:'vale', cliff:'penhasco', church:'igreja', palace:'palácio', castle:'castelo', 'suspension bridge':'ponte' };
 const $ = id => document.getElementById(id), clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const v = $('v'), o = $('o'), g = o.getContext('2d'), pv = $('p');
 const canvas = () => document.createElement('canvas');
-const work = canvas(), rc = canvas(), tiny = canvas(), fc = canvas();
+const work = canvas(), pw = canvas(), rc = canvas(), tiny = canvas(), fc = canvas();
 tiny.width = tiny.height = 64;
 let stream, track, facing = 'environment', z = 1, dz = 1, ultra, onUltra = false, torch = false;
-let mode = 'foto', rec = null, ratio = 3 / 4, ori = null, models;
+let subj = null, goal = null, subjZ = 1, switching = false, tip = null, ref = null, refZ = 1, refAt = 0, noMap = false, roll = null, mode = 'foto', rec = null, ratio = 3 / 4, ori = null, models;
 let ai = 'off', run = 0, start = 0, aim = null, spot = null, name = '', area = null, aligned = false, before = null, flowAt = 0, lastP = 0;
 
 async function camera() {
@@ -32,7 +33,12 @@ async function setZoom(n) {
   const min = back && (ultra || c.zoom?.min < 1) ? .5 : 1;
   z = clamp(n, min, back ? 6 : 3);
   const wide = z < 1 && !(c.zoom?.min < 1);
-  if (wide !== onUltra && !rec) { onUltra = wide; return camera(); }
+  if (wide !== onUltra && !rec) {
+    if (switching) return;
+    switching = true; onUltra = wide;
+    try { await camera(); } finally { switching = false; }
+    return;
+  }
   const rel = z / (onUltra ? .5 : 1);
   let hw = 1;
   if (c.zoom) { hw = clamp(rel, c.zoom.min, c.zoom.max); track.applyConstraints({ advanced: [{ zoom: hw }] }).catch(() => {}); }
@@ -54,11 +60,12 @@ async function loadAI() {
   const files = await lib.FilesetResolver.forVisionTasks(MP + '/wasm');
   const make = (T, path, extra) => T.createFromOptions(files, { baseOptions: { modelAssetPath: M + path }, runningMode: 'IMAGE', ...extra });
   const det = await make(lib.ObjectDetector, 'object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite', { scoreThreshold: .3, maxResults: 15 });
-  const cls = await make(lib.ImageClassifier, 'image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite', { maxResults: 3 }).catch(() => null);
+  const cls = await make(lib.ImageClassifier, 'image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite', { maxResults: 5 }).catch(() => null);
+  await Promise.race([new Promise(ok => setTimeout(ok, 8000)), loadScenery().then(() => noMap = false).catch(() => noMap = true)]); // não trava se demorar ou falhar
   return { det, cls };
 }
 
-function reset(state) { run++; ai = state; aim = spot = area = null; name = ''; aligned = false; $('ai').classList.toggle('on', state !== 'off'); $('msg').textContent = ''; }
+function reset(state) { run++; ai = state; aim = subj = spot = area = null; name = ''; aligned = false; $('ai').classList.toggle('on', state !== 'off'); $('msg').textContent = ''; }
 
 // Olha a cena por 3 s, decide uma vez e para de analisar (leve e sem pular).
 async function analyze() {
@@ -68,7 +75,7 @@ async function analyze() {
   catch { loadAI.p = null; reset('off'); $('msg').textContent = 'Sem conexão para baixar a IA'; return; }
   if (id !== run) return;
   ai = 'look'; start = performance.now(); $('msg').textContent = 'Analisando…';
-  const frames = []; let o1;
+  const frames = [], places = {}; let o1;
   while (performance.now() - start < 3000 || frames.length < 3) {
     o1 = ori && { ...ori };
     frame(640);
@@ -76,22 +83,30 @@ async function analyze() {
       x: d.boundingBox.originX / work.width, y: d.boundingBox.originY / work.height,
       w: d.boundingBox.width / work.width, h: d.boundingBox.height / work.height })));
     if (frames.length > 6) frames.shift();
+    // Soma as previsões de lugar ao longo da análise, para o nome não depender de um quadro só.
+    for (const c of models.cls?.classify(work).classifications[0].categories || [])
+      if (PLACES[c.categoryName]) places[PLACES[c.categoryName]] = (places[PLACES[c.categoryName]] || 0) + c.score;
     await new Promise(ok => setTimeout(ok, 220));
     if (id !== run) return;
   }
   const t = tiny.getContext('2d', { willReadFrequently: true });
   t.drawImage(work, 0, 0, 64, 64);
-  const tag = models.cls?.classify(work).classifications[0].categories.find(c => c.score > .35 && PLACES[c.categoryName]);
-  const d = decide(frames, t.getImageData(0, 0, 64, 64).data, tag && PLACES[tag.categoryName]);
-  if (!d) { ai = 'ask'; $('msg').textContent = 'Toque no que você quer fotografar'; return; }
+  const best = Object.entries(places).sort((x, y) => y[1] - x[1])[0];
+  const count = Math.max(frames.length, 3);
+  const pixels = t.getImageData(0, 0, 64, 64).data;
+  const map = await segment(work).catch(() => null);
+  if (id !== run) return;
+  const d = decide(frames, pixels, best && best[1] / count > .25 ? best[0] : null, map);
+  if (!d) { ai = 'ask'; $('msg').textContent = noMap ? 'Mapa de cenário indisponível. Toque no ponto' : 'Toque no que você quer fotografar'; return; }
   lockOn(d, o1);
 }
 
 function lockOn(d, at) {
-  name = d.name; area = d.area ?? null; aligned = false;
-  aim = { x: clamp(.5 + d.from.x - d.to.x, .14, .86), y: clamp(.5 + d.from.y - d.to.y, .16, .8) };
-  spot = at && facing === 'user' ? null : at && innerHeight > innerWidth ? toWorld(aim, at, fov(o.clientWidth / o.clientHeight, z)) : null;
-  before = null; ai = 'guide';
+  tip = d.tip; name = d.name; area = d.area ?? null; aligned = false;
+  subj = { ...d.from }; goal = d.to; subjZ = z;
+  aim = { x: .5 + subj.x - goal.x, y: .5 + subj.y - goal.y };
+  spot = at && facing !== 'user' && innerHeight > innerWidth ? toWorld(subj, at, fov(o.clientWidth / o.clientHeight, z)) : null;
+  before = ref = null; ai = 'guide';
 }
 
 function draw(t) {
@@ -99,7 +114,7 @@ function draw(t) {
   const W = o.clientWidth, H = o.clientHeight, r = Math.min(devicePixelRatio, 2);
   if (!v.videoWidth || document.hidden) return;
   if (rec) crop(v, o, rc, 1280, dz, facing === 'user');
-  if (mode === 'retrato' && t - lastP > 80) { lastP = t; frame(720); if (portrait(work, pv)) pv.hidden = false; }
+  if (mode === 'retrato' && t - lastP > 80) { lastP = t; crop(v, o, pw, 720, dz, facing === 'user'); if (portrait(pw, pv)) pv.hidden = false; }
   if (o.width !== Math.round(W * r) || o.height !== Math.round(H * r)) { o.width = Math.round(W * r); o.height = Math.round(H * r); }
   g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
   const line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
@@ -110,22 +125,47 @@ function draw(t) {
     g.fillStyle = '#fff'; g.font = '200 72px system-ui'; g.textAlign = 'center';
     g.fillText(Math.max(1, Math.ceil((3000 - (performance.now() - start)) / 1000)), cx, cy + 24);
   }
+  // Nivelamento sempre visível, discreto; verde quando está reto.
+  if (roll != null) {
+    const rad = -roll * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad), flat = Math.abs(roll) < 1.2;
+    g.strokeStyle = flat ? '#32d74b' : '#fffc'; g.lineWidth = flat ? 2 : 1;
+    for (const k of [-1, 1]) line(cx + k * 22 * c, cy + k * 22 * s, cx + k * 62 * c, cy + k * 62 * s);
+  }
   if (ai !== 'guide') return;
   // Mantém o ponto preso ao cenário.
-  if (spot && ori) Object.assign(aim, project(spot, ori, fov(W / H, z)));
+  if (subjZ !== z) { // o zoom afasta o assunto do centro na mesma proporção
+    const k = z / subjZ; subj = { x: .5 + (subj.x - .5) * k, y: .5 + (subj.y - .5) * k }; subjZ = z;
+  }
+  if (spot && ori) subj = project(spot, ori, fov(W / H, z));
   else if (t - flowAt > 66) {
     crop(v, o, fc, 64, dz, facing === 'user');
     const now = fc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fc.width, fc.height);
     const m = before && before.width === now.width ? shift(before.data, now.data, now.width, now.height) : null;
-    if (m) { aim.x += m.x; aim.y += m.y; }
+    if (m) { subj.x += m.x; subj.y += m.y; }
     if (!m || m.x || m.y) before = now;
     flowAt = t;
   }
+  // Confere pelo conteúdo da imagem se a mira escorregou.
+  if (t - refAt > 150) {
+    refAt = t;
+    crop(v, o, fc, 160, dz, facing === 'user');
+    const img = fc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fc.width, fc.height);
+    if (!ref || refZ !== z) { ref = patch(img, subj.x, subj.y); refZ = z; before = null; }
+    else {
+      const m = find(img, ref, subj.x, subj.y);
+      if (m) {
+        subj.x += (m.x - subj.x) * .5; subj.y += (m.y - subj.y) * .5;
+        if (spot && ori) spot = toWorld(subj, ori, fov(W / H, z));
+      }
+      before = null;
+    }
+  }
+  aim = { x: .5 + subj.x - goal.x, y: .5 + subj.y - goal.y };
   aligned = Math.max(Math.abs(aim.x - .5), Math.abs(aim.y - .5)) < (aligned ? .09 : .05);
   const color = aligned ? '#32d74b' : '#ffd60a';
   g.strokeStyle = color; g.lineWidth = 2;
   line(cx - 12, cy, cx + 12, cy); line(cx, cy - 12, cx, cy + 12);
-  let x = cx, y = cy + 70, text = 'Pronto, pode fotografar';
+  let x = cx, y = cy + 70, text = tip || 'Pronto, pode fotografar';
   if (!aligned) {
     const bx = clamp(aim.x, .15, .85) * W, by = clamp(aim.y, .14, .82) * H, bw = W * .26, bh = bw * 1.3;
     g.lineWidth = 3; g.beginPath(); g.roundRect(bx - bw/2, by - bh/2, bw, bh, 12); g.stroke();
@@ -133,8 +173,8 @@ function draw(t) {
     x = bx; y = Math.min(by + bh/2 + 20, H - 62);
     const dx = aim.x - .5, dy = aim.y - .5;
     text = 'Mova o celular para ' + (Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'a direita' : 'a esquerda') : (dy > 0 ? 'baixo' : 'cima'));
-  } else if (area != null && area < .03 && z < 1.5 && !rec) {
-    setZoom(2); area = null; spot = null; aim = { x: .5, y: .5 }; // assunto distante: aproxima uma vez
+  } else if (area != null && area < .03 && z >= 1 && z < 1.5 && !rec) {
+    setZoom(z * 2); area = null; // assunto distante: aproxima uma vez
   }
   g.font = '600 13px system-ui'; g.textAlign = 'center';
   const tw = g.measureText(name).width + 20;
@@ -206,6 +246,14 @@ gestures(o, {
 $('open').onclick = () => $('gal').hidden = false;
 $('close').onclick = () => $('gal').hidden = true;
 $('go').onclick = async () => {
+  window.DeviceMotionEvent?.requestPermission?.().catch(() => {});
+  addEventListener('devicemotion', e => {
+    const a = e.accelerationIncludingGravity; if (a?.x == null) return;
+    const sign = /iPhone|iPad/.test(navigator.userAgent) ? 1 : -1;
+    let now = Math.atan2(a.x * sign, -a.y * sign) * 180 / Math.PI;
+    now -= 90 * Math.round(now / 90);
+    roll = Math.abs(a.z) > 8 ? null : roll == null || Math.abs(now - roll) > 30 ? now : roll * .85 + now * .15;
+  });
   try {
     if ((await window.DeviceOrientationEvent?.requestPermission?.() ?? 'granted') === 'granted')
       addEventListener('deviceorientation', e => { if (e.beta != null && e.alpha != null) ori = { alpha: e.alpha, beta: e.beta, gamma: e.gamma }; });

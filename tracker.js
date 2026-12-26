@@ -29,3 +29,24 @@ export function salient(px, N = 64) {
   for (let i = 0; i < N * N; i++) if (v[i] > max * .6 && Math.hypot(i % N - x, (i / N | 0) - y) < N * .2) n++;
   return n / s > .7 ? { x: (x + .5) / N, y: (y + .5) / N } : null; // espalhado não vale
 }
+
+// Reconhece o mesmo pedaço da imagem para corrigir a deriva da mira.
+const P = 8;
+export function patch(img, x, y) {
+  const { data, width: w, height: h } = img, cx = Math.round(x * w), cy = Math.round(y * h);
+  if (cx < P || cy < P || cx >= w - P || cy >= h - P) return null;
+  const v = [];
+  for (let j = -P; j <= P; j++) for (let i = -P; i <= P; i++) v.push(gray(data, (cy+j)*w + cx+i));
+  const m = v.reduce((a, b) => a + b) / v.length, d = v.map(a => a - m), n = Math.hypot(...d);
+  return n / Math.sqrt(v.length) > 12 ? { d: d.map(a => a / n) } : null; // sem textura não serve
+}
+export function find(img, ref, x, y, R = 7) {
+  let best = .8, out = null;
+  for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+    const px = x + i / img.width, py = y + j / img.height, c = patch(img, px, py);
+    if (!c) continue;
+    const s = c.d.reduce((a, v, k) => a + v * ref.d[k], 0);
+    if (s > best) { best = s; out = { x: px, y: py }; }
+  }
+  return out;
+}

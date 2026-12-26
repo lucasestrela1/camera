@@ -1,6 +1,7 @@
 // Decide UMA composição a partir de vários quadros. Sem certeza, não inventa.
-const PT = 'pessoa,bicicleta,carro,moto,avião,ônibus,trem,caminhão,barco,semáforo,hidrante,placa,parquímetro,banco,pássaro,gato,cachorro,cavalo,ovelha,vaca,elefante,urso,zebra,girafa,mochila,guarda-chuva,bolsa,gravata,mala,frisbee,esquis,snowboard,bola,pipa,taco,luva,skate,prancha,raquete,garrafa,taça,copo,garfo,faca,colher,tigela,banana,maçã,sanduíche,laranja,brócolis,cenoura,cachorro-quente,pizza,rosquinha,bolo,cadeira,sofá,planta,cama,mesa,vaso sanitário,tv,notebook,mouse,controle,teclado,celular,micro-ondas,forno,torradeira,pia,geladeira,livro,relógio,vaso,tesoura,pelúcia,secador,escova de dentes'.split(',');
-const NAMES = Object.fromEntries('person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush'.split(',').map((n, i) => [n, PT[i]]));
+// Só o que rende foto bonita: pessoas, veículos e animais.
+const NAMES = { person:'pessoa', bicycle:'bicicleta', car:'carro', motorcycle:'moto', airplane:'avião', bus:'ônibus', train:'trem', truck:'caminhão', boat:'barco', bird:'pássaro', cat:'gato', dog:'cachorro', horse:'cavalo', sheep:'ovelha', cow:'vaca', elephant:'elefante', bear:'urso', zebra:'zebra', giraffe:'girafa' };
+const VEHICLE = /^(car|bus|truck|motorcycle|bicycle|train|airplane|boat)$/;
 const third = v => v < .42 ? 1/3 : v > .58 ? 2/3 : .5;
 const mid = a => a.sort((x, y) => x - y)[a.length >> 1];
 
@@ -39,10 +40,13 @@ function scenery(px, N = 64) {
     if (r > 150 && r > g * 1.25 && g > b * 1.05) { x += i % N; y += i / N | 0; n++; }
   }
   const lum = i => .299 * px[i*4] + .587 * px[i*4+1] + .114 * px[i*4+2];
-  for (let r = 12; r < N - 12; r++) {
+  for (let r = 12; r < N - 12; r++) for (let slope = -6; slope <= 6; slope += 2) {
     let hits = 0, sum = 0;
-    for (let c = 0; c < N; c++) { const d = Math.abs(lum((r+1)*N+c) - lum((r-1)*N+c)); if (d > 25) hits++; sum += d; }
-    if (hits > N * .75 && sum > best) { best = sum; row = r / N; }
+    for (let c = 0; c < N; c++) {
+      const y = r + Math.round(slope * (c / N - .5)), d = Math.abs(lum((y+1)*N+c) - lum((y-1)*N+c));
+      if (d > 25) hits++; sum += d;
+    }
+    if (hits > N * .7 && sum > best) { best = sum; row = r / N; }
   }
   // Cor alaranjada só é pôr do sol se também houver horizonte abaixo dela (parede e madeira não contam).
   if (row != null && n > N * N * .06 && y / n / N < row) return { name: 'pôr do sol', from: { x: x / n / N, y: y / n / N }, to: { x: .5, y: .4 } };
@@ -51,10 +55,87 @@ function scenery(px, N = 64) {
 
 import { salient } from './tracker.js';
 
-export function decide(frames, px, place) {
+// Elementos que merecem destaque: nome e peso de importância.
+const FOCAL = { waterfall:['cachoeira',3], fountain:['fonte',2.4], sculpture:['escultura',2.4], boat:['barco',2.2], ship:['navio',2.2], airplane:['avião',2.2], bridge:['ponte',2.2], tower:['torre',2], house:['casa',1.6], skyscraper:['arranha-céu',1.5], palm:['palmeira',1.4], building:['prédio',1.2], flower:['flores',1.2], rock:['rochas',1] };
+
+// Cada região disputa por importância, tamanho e proximidade do centro (não vence só a maior).
+function focal(r) {
+  let best = null, top = 0;
+  for (const [k, [name, weight]] of Object.entries(FOCAL)) for (const e of r[k]?.parts || (r[k] ? [r[k]] : [])) {
+    if (e.frac < .015 || e.frac > .5) continue;
+    const s = weight * Math.sqrt(Math.min(e.frac, .2)) * (1 - Math.hypot(e.x - .5, e.y - .5));
+    if (s > top) { top = s; best = { name, e }; }
+  }
+  if (!best) return null;
+  const { name, e } = best;
+  return { name, from: { x: e.x, y: e.y }, to: { x: e.frac > .2 ? .5 : third(e.x), y: third(e.y) } };
+}
+
+// Duas linhas diagonais que se encontram (estrada, ponte, rio): o ponto de encontro conduz o olhar.
+export function leading(px, N = 64) {
+  const lum = i => .299 * px[i*4] + .587 * px[i*4+1] + .114 * px[i*4+2], votes = new Map();
+  for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) {
+    const i = y*N+x, gx = lum(i+1) - lum(i-1), gy = lum(i+N) - lum(i-N);
+    if (Math.hypot(gx, gy) < 50) continue;
+    const t = (Math.round(Math.atan2(gy, gx) * 36 / Math.PI) + 36) % 36, deg = t * 5;
+    if (!((deg >= 20 && deg <= 70) || (deg >= 110 && deg <= 160))) continue;
+    const rho = x * Math.cos(deg * Math.PI / 180) + y * Math.sin(deg * Math.PI / 180), key = t + ',' + Math.round(rho / 3);
+    votes.set(key, (votes.get(key) || 0) + 1);
+  }
+  const best = [null, null];
+  for (const [key, n] of votes) {
+    const [t, rho] = key.split(',').map(Number), side = t * 5 < 90 ? 0 : 1;
+    if (n >= 16 && !(best[side]?.n >= n)) best[side] = { n, a: t * 5 * Math.PI / 180, r: rho * 3 };
+  }
+  const [p, q] = best;
+  if (!p || !q) return null;
+  const d = Math.sin(q.a - p.a), x = (p.r * Math.sin(q.a) - q.r * Math.sin(p.a)) / d / N, y = (q.r * Math.cos(p.a) - p.r * Math.cos(q.a)) / d / N;
+  return x > .2 && x < .8 && y > .2 && y < .8 ? { name: 'linhas', from: { x, y }, to: { x: third(x), y: third(y) } } : null;
+}
+
+function sceneName(r) {
+  const f = (...n) => n.reduce((s, k) => s + (r[k]?.frac || 0), 0);
+  if (f('sea') > .08) return f('sand') > .08 ? 'praia' : 'mar';
+  for (const [k, n, min] of [['waterfall','cachoeira',.03], ['lake','lago',.08], ['river','rio',.08], ['mountain','montanhas',.1], ['hill','colinas',.12]]) if (f(k) > min) return n;
+  if (f('building', 'skyscraper', 'house') > .25) return 'cidade';
+  if (f('tree', 'palm') > .35) return f('sky') < .15 ? 'floresta' : 'árvores';
+  for (const [k, n, min] of [['road','estrada',.15], ['sand','areia',.3], ['field','campo',.2], ['grass','campo',.25], ['water','água',.15], ['sky','céu',.6]]) if (f(k) > min) return n;
+  return null;
+}
+
+export function landscape(r, px) {
+  const main = focal(r) || (px && leading(px));
+  if (main) return main;
+  const name = sceneName(r), h = r.skyline;
+  if (!name || h == null || h < .08 || h > .92) return null;
+  return { name, from: { x: .5, y: h }, to: { x: .5, y: h < .5 ? 1/3 : 2/3 } };
+}
+
+// Reflexo: o que está acima da linha se repete espelhado na água abaixo dela.
+function reflection(px, map) {
+  if (['water', 'lake', 'river', 'sea'].reduce((s, k) => s + (map[k]?.frac || 0), 0) < .15) return null;
+  const lum = (x, y) => .299 * px[(y*64+x)*4] + .587 * px[(y*64+x)*4+1] + .114 * px[(y*64+x)*4+2];
+  let best = 16, row = null;
+  for (let h = 20; h <= 44; h++) {
+    let diff = 0, sum = 0, sq = 0, n = 0;
+    for (let k = 2; k <= 16; k++) for (let x = 0; x < 64; x++) {
+      const a = lum(x, h - k); diff += Math.abs(a - lum(x, h + k)); sum += a; sq += a * a; n++;
+    }
+    if (sq / n - (sum / n) ** 2 > 300 && diff / n < best) { best = diff / n; row = h / 64; }
+  }
+  return row == null ? null : { name: 'reflexo', from: { x: .5, y: row }, to: { x: .5, y: .5 } };
+}
+
+export function decide(frames, px, place, map) {
   const s = subject(frames);
-  if (!s) {
+  // Um assunto minúsculo não vence uma paisagem com horizonte.
+  if (!s || (s.w * s.h < .03 && (scenery(px) || (map && landscape(map))))) {
     const c = scenery(px);
+    if (c?.name === 'pôr do sol') return c;
+    const l = map && (reflection(px, map) || landscape(map, px));
+    if (l) return l;
+    const lines = !map && leading(px); // sem o mapa, as linhas ainda valem
+    if (lines) return lines;
     if (c) return { ...c, name: place || c.name };
     const p = salient(px); // algo que se destaca pela cor, antes de pedir o toque
     return p && { name: 'destaque', from: p, to: { x: third(p.x), y: third(p.y) } };
@@ -62,6 +143,15 @@ export function decide(frames, px, place) {
   const person = /person|group/.test(s.label), area = s.w * s.h;
   const from = { x: s.x + s.w/2, y: person ? s.y + Math.min(s.h * .18, .12) : s.y + s.h/2 };
   const center = s.label === 'group' || area > .2;
-  return { name: s.label === 'group' ? 'grupo' : s.score < .55 ? 'objeto' : NAMES[s.label], area, from,
+  const kind = VEHICLE.test(s.label) ? 'veículo' : person ? 'pessoa' : 'animal';
+  // Carro e outros veículos: um pouco abaixo do meio; de lado (caixa larga) ficam centralizados.
+  if (kind === 'veículo') {
+    const left = s.x < .02, right = s.x + s.w > .98, big = s.w > .85 || (left && right);
+    // Cortado de um lado só: traz o veículo inteiro para dentro. Grande demais: pede para afastar.
+    if (!big && (left || right)) from.x += left ? -.1 : .1;
+    return { name: s.score < .55 ? kind : NAMES[s.label], area, from, tip: big ? 'Afaste um pouco para não cortar' : null,
+      to: { x: center || left || right || s.w > s.h * 1.2 ? .5 : third(from.x), y: .58 } };
+  }
+  return { name: s.label === 'group' ? 'grupo' : s.score < .55 ? kind : NAMES[s.label], area, from,
     to: { x: center ? .5 : third(from.x), y: person ? .34 : area > .12 ? .5 : third(from.y) } };
 }
