@@ -3,10 +3,10 @@ let seg, loading;
 const tmp = () => document.createElement('canvas');
 const small = tmp(), mid = tmp(), mask = tmp(), person = tmp();
 
-export function crop(v, view, out, maxSide, dz, mirror) {
+export function crop(v, view, out, maxSide, dz, mirror, keep) {
   const vw = v.videoWidth, vh = v.videoHeight, ar = view.clientWidth / view.clientHeight;
   const cw = Math.min(vw, vh * ar) / dz, ch = Math.min(vh, vw / ar) / dz, k = Math.min(1, maxSide / Math.max(cw, ch));
-  const w = Math.round(cw * k / 2) * 2, h = Math.round(ch * k / 2) * 2;
+  const w = keep ? out.width : Math.round(cw * k / 2) * 2, h = keep ? out.height : Math.round(ch * k / 2) * 2;
   if (out.width !== w || out.height !== h) { out.width = w; out.height = h; }
   const g = out.getContext('2d');
   g.setTransform(mirror ? -1 : 1, 0, 0, 1, mirror ? w : 0, 0);
@@ -27,22 +27,30 @@ function draw(c, src, w, h, mode) {
   return g;
 }
 
-// Fundo desfocado por redução (o Safari não tem ctx.filter) e pessoa nítida por cima.
+// Fundo desfocado em etapas (o Safari não tem ctx.filter). Sem pessoa, não mexe na imagem.
+const steps = [tmp(), tmp(), tmp(), tmp()];
 export function portrait(src, out) {
-  if (!seg) return false;
+  if (!seg) return null; // ainda carregando
   const w = src.width, h = src.height;
+  let cover = 0;
   seg.segment(src, r => {
     const m = r.confidenceMasks.at(-1), a = m.getAsFloat32Array();
     mask.width = m.width; mask.height = m.height;
     const img = new ImageData(m.width, m.height);
-    for (let i = 0; i < a.length; i++) img.data[i * 4 + 3] = Math.max(0, Math.min(1, (a[i] - .25) * 2)) * 255;
+    for (let i = 0; i < a.length; i++) {
+      const v = Math.max(0, Math.min(1, (a[i] - .25) * 2));
+      img.data[i * 4 + 3] = v * 255; cover += v / a.length;
+    }
     mask.getContext('2d').putImageData(img, 0, 0);
   });
-  draw(mid, src, Math.ceil(w / 6), Math.ceil(h / 6));
-  draw(small, mid, Math.ceil(w / 18), Math.ceil(h / 18));
-  draw(mid, small, Math.ceil(w / 6), Math.ceil(h / 6));
+  if (cover < .04) return false;
+  // Reduz pela metade três vezes e amplia do mesmo jeito: desfoque suave, sem blocos.
+  let prev = src;
+  [2, 4, 8].forEach((k, i) => { draw(steps[i], prev, Math.ceil(w / k), Math.ceil(h / k)); prev = steps[i]; });
+  draw(steps[3], steps[2], Math.ceil(w / 4), Math.ceil(h / 4));
+  draw(small, steps[3], Math.ceil(w / 2), Math.ceil(h / 2));
   draw(person, src, w, h); draw(person, mask, w, h, 'destination-in');
-  draw(out, mid, w, h); draw(out, person, w, h, 'source-over');
+  draw(out, small, w, h); draw(out, person, w, h, 'source-over');
   return true;
 }
 

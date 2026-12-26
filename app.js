@@ -17,6 +17,18 @@ let subj = null, goal = null, subjZ = 1, switching = false, tip = null, ref = nu
 let ai = 'off', run = 0, start = 0, aim = null, spot = null, name = '', area = null, aligned = false, before = null, flowAt = 0, lastP = 0;
 
 async function camera() {
+  try { await openCamera(); }
+  catch (e) {
+    if (!onUltra && facing === 'environment') throw e;
+    if (onUltra) { ultra = ''; onUltra = false; z = 1; } else facing = 'environment';
+    await openCamera();
+  }
+  keepAwake();
+}
+// Não deixa a tela apagar enquanto a câmera está em uso.
+const keepAwake = () => navigator.wakeLock?.request('screen').catch(() => {});
+
+async function openCamera() {
   stream?.getTracks().forEach(t => t.stop());
   stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
     ...(onUltra ? { deviceId: { exact: ultra } } : { facingMode: facing }), width: { ideal: 4032 }, height: { ideal: 3024 } } });
@@ -30,7 +42,7 @@ async function camera() {
 
 async function setZoom(n) {
   const c = track.getCapabilities?.() || {}, back = facing === 'environment';
-  const min = back && (ultra || c.zoom?.min < 1) ? .5 : 1;
+  const min = back && (ultra || c.zoom?.min < 1) && !(rec && !onUltra && !(c.zoom?.min < 1)) ? .5 : 1; // gravando, não troca de lente
   z = clamp(n, min, back ? 6 : 3);
   const wide = z < 1 && !(c.zoom?.min < 1);
   if (wide !== onUltra && !rec) {
@@ -69,6 +81,10 @@ function reset(state) { run++; ai = state; aim = subj = spot = area = null; name
 
 // Olha a cena por 3 s, decide uma vez e para de analisar (leve e sem pular).
 async function analyze() {
+  try { await look(); }
+  catch { reset('off'); $('msg').textContent = 'A análise falhou. Toque na IA de novo'; }
+}
+async function look() {
   reset('load'); const id = run;
   $('msg').textContent = 'Preparando a IA…';
   try { models = await (loadAI.p ||= loadAI()); }
@@ -113,8 +129,8 @@ function draw(t) {
   requestAnimationFrame(draw);
   const W = o.clientWidth, H = o.clientHeight, r = Math.min(devicePixelRatio, 2);
   if (!v.videoWidth || document.hidden) return;
-  if (rec) crop(v, o, rc, 1280, dz, facing === 'user');
-  if (mode === 'retrato' && t - lastP > 80) { lastP = t; crop(v, o, pw, 720, dz, facing === 'user'); if (portrait(pw, pv)) pv.hidden = false; }
+  if (rec) crop(v, o, rc, 1280, dz, facing === 'user', true);
+  if (mode === 'retrato' && t - lastP > 80) { lastP = t; crop(v, o, pw, 720, dz, facing === 'user'); const found = portrait(pw, pv); pv.hidden = !found; if (found !== null && ai === 'off') $('msg').textContent = found ? '' : 'Retrato: aponte para uma pessoa'; }
   if (o.width !== Math.round(W * r) || o.height !== Math.round(H * r)) { o.width = Math.round(W * r); o.height = Math.round(H * r); }
   g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
   const line = (a, b, c, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
@@ -193,16 +209,19 @@ function add(blob, ext) {
   if (ext === 'jpg') $('open').style.backgroundImage = `url(${el.src})`;
 }
 
+let busy = false;
 $('shot').onclick = async () => {
-  if (!v.videoWidth) return;
+  if (!v.videoWidth || busy) return;
   if (mode === 'video') {
     if (rec) {
       const r = rec; rec = null; $('shot').style.background = '#ff3b30';
       const b = await r.stop(); add(b, b.type.includes('mp4') ? 'mp4' : 'webm'); $('msg').textContent = 'Vídeo salvo';
     } else try {
+      busy = true;
       crop(v, o, rc, 1280, dz, facing === 'user');
       rec = await record(rc); $('shot').style.background = '#fff'; $('msg').textContent = rec.mudo ? '● Gravando sem áudio' : '● Gravando';
     } catch { $('msg').textContent = 'O Safari não conseguiu gravar'; }
+    finally { busy = false; }
     return;
   }
   frame(4096);
@@ -237,7 +256,8 @@ gestures(o, {
   pinch: k => track && setZoom(z * k),
   // Toque: você escolhe o assunto e a IA diz para onde mover.
   tap: e => {
-    if (ai !== 'ask' && ai !== 'guide') return;
+    if (ai === 'off' || ai === 'load') return;
+    run++; // cancela a análise em andamento
     const p = { x: e.offsetX / o.clientWidth, y: e.offsetY / o.clientHeight };
     const t = v => v < .42 ? 1/3 : v > .58 ? 2/3 : .5;
     lockOn({ name: 'sua escolha', from: p, to: { x: t(p.x), y: t(p.y) } }, ori && { ...ori });
@@ -261,6 +281,8 @@ $('go').onclick = async () => {
   try { await camera(); $('start').hidden = true; }
   catch (e) { $('err').textContent = 'Libere a câmera nos Ajustes do Safari. ' + e.name; }
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && track?.readyState === 'ended') camera(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden || !track) return; if (track.readyState === 'ended') camera(); else keepAwake(); });
+// Girou o aparelho: o ponto escolhido deixa de valer.
+matchMedia('(orientation: portrait)').addEventListener('change', () => reset('off'));
 requestAnimationFrame(draw);
 navigator.serviceWorker?.register('sw.js');

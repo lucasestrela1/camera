@@ -58,17 +58,49 @@ import { salient } from './tracker.js';
 // Elementos que merecem destaque: nome e peso de importância.
 const FOCAL = { waterfall:['cachoeira',3], fountain:['fonte',2.4], sculpture:['escultura',2.4], boat:['barco',2.2], ship:['navio',2.2], airplane:['avião',2.2], bridge:['ponte',2.2], tower:['torre',2], house:['casa',1.6], skyscraper:['arranha-céu',1.5], palm:['palmeira',1.4], building:['prédio',1.2], flower:['flores',1.2], rock:['rochas',1] };
 
+// FILTRO DE COERÊNCIA: o que é pequeno e não combina com a cena é descartado; o que é grande e claro fica.
+const WATER = ['sea', 'water', 'lake', 'river'];
+const total = (m, keys) => keys.reduce((n, k) => n + (m[k]?.frac || 0), 0);
+export function context(m, place) {
+  if (total(m, ['wall', 'floor', 'ceiling', 'door', 'cabinet', 'wardrobe', 'curtain', 'bed']) > .45) return 'interno';
+  const water = total(m, WATER);
+  const ctx = water > .08 && water + total(m, ['sand']) / 2 > .2 ? 'agua'
+    : total(m, ['building', 'skyscraper']) > .2 ? 'cidade'
+    : total(m, ['road']) > .2 ? 'estrada'
+    : total(m, ['tree', 'grass', 'field', 'mountain', 'plant', 'palm']) > .35 ? 'natureza' : 'duvida';
+  // O classificador diz que há água, mas o mapa vê estrada ou cidade: não arriscar.
+  return /praia|mar|lago|costa/.test(place || '') && (ctx === 'estrada' || ctx === 'cidade') ? 'duvida' : ctx;
+}
+// Tamanho mínimo que uma classe suspeita precisa ter em cada contexto.
+const water = n => Object.fromEntries(WATER.map(k => [k, n]));
+const NEEDS = {
+  agua: { road: .2, sidewalk: .2, building: .12, skyscraper: .15, house: .08, tower: .05 },
+  estrada: { ...water(.15) },
+  cidade: { ...water(.12), mountain: .08 },
+  natureza: { building: .12, skyscraper: .15, house: .06, road: .12 },
+  interno: { sky: .25, road: .25, mountain: .25, building: .25, tree: .25, ...water(.25) },
+  duvida: { road: .3, skyscraper: .12, building: .1 }
+};
+export function coherent(m, ctx) {
+  const out = { ...m, ctx };
+  for (const [k, min] of Object.entries(NEEDS[ctx])) if (out[k] && out[k].frac < min) delete out[k];
+  // Sem céu confiável dentro de casa, não há horizonte.
+  if (ctx === 'interno' && !out.sky) out.skyline = null;
+  return out;
+}
+
 // Cada região disputa por importância, tamanho e proximidade do centro (não vence só a maior).
 function focal(r) {
   let best = null, top = 0;
   for (const [k, [name, weight]] of Object.entries(FOCAL)) for (const e of r[k]?.parts || (r[k] ? [r[k]] : [])) {
-    if (e.frac < .015 || e.frac > .5) continue;
-    const s = weight * Math.sqrt(Math.min(e.frac, .2)) * (1 - Math.hypot(e.x - .5, e.y - .5));
+    if (e.frac < (/building|skyscraper/.test(k) ? .06 : .015) || e.frac > .5) continue;
+    const beach = r.ctx === 'agua' && /palm|boat|ship/.test(k) ? 1.8 : 1;
+    const s = beach * weight * Math.sqrt(Math.min(e.frac, .2)) * (1 - Math.hypot(e.x - .5, e.y - .5));
     if (s > top) { top = s; best = { name, e }; }
   }
   if (!best) return null;
   const { name, e } = best;
-  return { name, from: { x: e.x, y: e.y }, to: { x: e.frac > .2 ? .5 : third(e.x), y: third(e.y) } };
+  return { name, frac: e.frac, from: { x: e.x, y: e.y }, to: { x: e.frac > .2 ? .5 : third(e.x), y: third(e.y) } };
 }
 
 // Duas linhas diagonais que se encontram (estrada, ponte, rio): o ponto de encontro conduz o olhar.
@@ -105,8 +137,9 @@ function sceneName(r) {
 
 export function landscape(r, px) {
   const main = focal(r) || (px && leading(px));
-  if (main) return main;
-  const name = sceneName(r), h = r.skyline;
+  // Na dúvida, elemento pequeno não ganha nome específico.
+  if (main) return r.ctx === 'duvida' && (main.frac ?? 0) < .1 ? { ...main, name: 'paisagem' } : main;
+  const name = r.ctx === 'duvida' ? 'paisagem' : sceneName(r), h = r.skyline;
   if (!name || h == null || h < .08 || h > .92) return null;
   return { name, from: { x: .5, y: h }, to: { x: .5, y: h < .5 ? 1/3 : 2/3 } };
 }
@@ -126,10 +159,11 @@ function reflection(px, map) {
   return row == null ? null : { name: 'reflexo', from: { x: .5, y: row }, to: { x: .5, y: .5 } };
 }
 
-export function decide(frames, px, place, map) {
-  const s = subject(frames);
-  // Um assunto minúsculo não vence uma paisagem com horizonte.
-  if (!s || (s.w * s.h < .03 && (scenery(px) || (map && landscape(map))))) {
+// Composição pelo cenário. 'last' libera o último recurso (ponto de cor), só quando não há assunto.
+function fromScenery(px, place, map, last) {
+    // Dentro de casa (parede, piso, armário), linhas retas não são horizonte: melhor perguntar.
+    const indoor = ['wall', 'floor', 'ceiling', 'door', 'cabinet', 'wardrobe', 'curtain', 'bed'].reduce((n, k) => n + (map?.[k]?.frac || 0), 0);
+    if (indoor > .45) return null;
     const c = scenery(px);
     if (c?.name === 'pôr do sol') return c;
     const l = map && (reflection(px, map) || landscape(map, px));
@@ -137,8 +171,21 @@ export function decide(frames, px, place, map) {
     const lines = !map && leading(px); // sem o mapa, as linhas ainda valem
     if (lines) return lines;
     if (c) return { ...c, name: place || c.name };
-    const p = salient(px); // algo que se destaca pela cor, antes de pedir o toque
-    return p && { name: 'destaque', from: p, to: { x: third(p.x), y: third(p.y) } };
+    const p = last && salient(px); // algo que se destaca pela cor, antes de pedir o toque
+    return last && p && { name: 'destaque', from: p, to: { x: third(p.x), y: third(p.y) } };
+}
+
+export function decide(frames, px, place, map) {
+  if (map) {
+    const ctx = context(map, place);
+    map = coherent(map, ctx);
+    if (ctx === 'duvida') place = 'paisagem';
+  }
+  const s = subject(frames);
+  // Um assunto minúsculo não vence uma paisagem com horizonte.
+  if (!s || s.w * s.h < .03) {
+    const wide = fromScenery(px, place, map, !s);
+    if (wide || !s) return wide;
   }
   const person = /person|group/.test(s.label), area = s.w * s.h;
   const from = { x: s.x + s.w/2, y: person ? s.y + Math.min(s.h * .18, .12) : s.y + s.h/2 };
