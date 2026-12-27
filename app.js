@@ -107,7 +107,7 @@ async function look() {
   catch { loadAI.p = null; reset('off'); $('msg').textContent = 'Sem conexão para baixar a IA'; return; }
   if (id !== run) return;
   ai = 'look'; start = performance.now(); $('msg').textContent = 'Analisando…';
-  const frames = [], places = {}; let o1;
+  const frames = [], places = {}; let o1, reads = 0;
   while (performance.now() - start < 3000 || frames.length < 3) {
     o1 = ori && { ...ori };
     frame(640);
@@ -116,6 +116,7 @@ async function look() {
       w: d.boundingBox.width / work.width, h: d.boundingBox.height / work.height })));
     if (frames.length > 6) frames.shift();
     // Soma as previsões de lugar ao longo da análise, para o nome não depender de um quadro só.
+    reads++;
     for (const c of models.cls?.classify(work).classifications[0].categories || [])
       if (PLACES[c.categoryName]) places[PLACES[c.categoryName]] = (places[PLACES[c.categoryName]] || 0) + c.score;
     await new Promise(ok => setTimeout(ok, 220));
@@ -124,13 +125,12 @@ async function look() {
   const t = tiny.getContext('2d', { willReadFrequently: true });
   t.drawImage(work, 0, 0, 64, 64);
   const best = Object.entries(places).sort((x, y) => y[1] - x[1])[0];
-  const count = Math.max(frames.length, 3);
   const pixels = t.getImageData(0, 0, 64, 64).data;
   const map = await segment(work).catch(() => null);
   if (id !== run) return;
   // Nada encontrado: procura em quatro recortes ampliados (assuntos pequenos ou distantes).
   const seen = frames.some(f => f.length) ? frames : [tiles()];
-  const place = best && best[1] / count > .25 ? best[0] : null;
+  const place = best && best[1] / reads > .25 ? best[0] : null;
   let d = improve(decide(seen, pixels, place, map), map);
   if (d?.kind === 'veículo' && d.box && models.cls) {
     const b = d.box, c = canvas(); c.width = c.height = 260;
