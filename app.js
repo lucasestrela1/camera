@@ -223,11 +223,12 @@ function draw(t) {
   $('msg').style.color = color;
 }
 
-function add(blob, ext) {
+function add(blob, ext, thumb) {
   const file = new File([blob], `foto-${Date.now()}.${ext}`, { type: blob.type });
   const el = document.createElement(ext === 'jpg' ? 'img' : 'video');
-  el.src = URL.createObjectURL(blob); el.muted = el.playsInline = true;
-  el.onclick = () => navigator.canShare?.({ files: [file] }) ? navigator.share({ files: [file] }).catch(() => {}) : window.open(el.src);
+  // Fotos: a galeria mostra só uma miniatura; a original fica guardada para salvar.
+  el.src = thumb || URL.createObjectURL(blob); el.muted = el.playsInline = true;
+  el.onclick = () => navigator.canShare?.({ files: [file] }) ? navigator.share({ files: [file] }).catch(() => {}) : window.open(URL.createObjectURL(blob));
   $('thumbs').prepend(el);
   if (ext === 'jpg') $('open').style.backgroundImage = `url(${el.src})`;
 }
@@ -247,9 +248,13 @@ $('shot').onclick = async () => {
     finally { busy = false; }
     return;
   }
-  frame(4096);
+  const photo = canvas(), mini = canvas();
+  crop(v, o, photo, 4096, dz, facing === 'user'); // área separada da análise da IA
+  mini.width = 240; mini.height = Math.round(240 * photo.height / photo.width);
+  mini.getContext('2d').drawImage(photo, 0, 0, mini.width, mini.height);
+  const thumb = mini.toDataURL('image/jpeg', .7);
   o.animate([{ background: '#fff' }, { background: '#fff0' }], 200);
-  work.toBlob(b => add(b, 'jpg'), 'image/jpeg', .92);
+  photo.toBlob(b => { add(b, 'jpg', thumb); photo.width = photo.height = 0; }, 'image/jpeg', .92);
 };
 for (const b of document.querySelectorAll('[data-mode]')) b.onclick = async () => {
   if (rec) return;
